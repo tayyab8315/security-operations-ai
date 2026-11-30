@@ -1,0 +1,53 @@
+# Enterprise Security Company AI Assistant
+
+Production-oriented AI assistant for a security services company: dynamic
+Text-to-SQL over the company's relational database, hybrid RAG over company
+documents, deterministic spreadsheet/data analysis, persistent conversation
+memory, and multilingual responses — orchestrated with LangGraph, with LLMs
+accessed via OpenRouter.
+
+**Specification:** `security_assistant_muse_requirements.md`
+(implementation specification supplied by the project owner; a copy is kept with
+the owner's supplied files, outside this repository).
+
+## Status
+
+- **Phase 1 — Requirements & original database analysis: COMPLETE**
+  (attachment inspected and preserved, isolated restore done and reconciled,
+  schema catalogued, business-metadata draft awaiting owner approval of the
+  inferred items).
+- Phase 2 — Core infrastructure: not started.
+
+## Phase 1 documents
+
+| Document | Contents |
+|---|---|
+| [`docs/phase1_database_report.md`](docs/phase1_database_report.md) | Attachment identity & checksum, pre-execution safety review, restore status, reconciliation results, honest data-character note, blockers/open questions |
+| [`docs/schema_catalog.json`](docs/schema_catalog.json) | Machine-readable catalog of all 101 tables: columns, primary keys, foreign keys, indexes, exact row counts, sensitive-column flags |
+| [`docs/schema_inventory.md`](docs/schema_inventory.md) | Human-readable inventory: tables grouped by business module with row counts and purposes |
+| [`docs/business_metadata_draft.md`](docs/business_metadata_draft.md) | Owner-confirmed rules, actual status values for every status column, candidate business definitions (marked INFERRED-UNAPPROVED), and open questions |
+
+Key facts: source database `a_ashfaque` (MariaDB, phpMyAdmin dump,
+SHA-256 `788996ce…6238d`), restored to the isolated dev copy `a_ashfaque_dev`;
+101 tables, 160 foreign keys, 1,357 rows — reconciliation exact.
+The supplied data is a **test/demo dataset** (owner-confirmed as the project's
+test database); it is not real company data and must not be cited as real-data
+validation.
+
+## Repository workflow
+
+Development proceeds module by module (spec §20 phases). **After each module is
+completed and verified locally, it is pushed to this repository** — one push per
+module, so the repo history mirrors the phased plan.
+
+## Ground rules (from the specification)
+
+- Dynamic Text-to-SQL is the primary database retrieval mechanism — no
+  hardcoded question-to-query mapping, no mock/placeholder functionality.
+- No Oracle 26ai / Oracle Select AI.
+- The original database file is the source of truth and is never modified;
+  development runs against an isolated copy with read-only access.
+- Sensitive columns (passwords, passport numbers, bank details, tokens) are
+  blocked/masked and never sent to an LLM.
+- Accuracy targets (99%) are targets to be measured and reported honestly,
+  never claimed without independently validated evidence.
