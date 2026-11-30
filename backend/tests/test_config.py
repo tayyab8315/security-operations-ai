@@ -35,5 +35,8 @@ def test_gateway_reports_missing_key_without_network():
 
 
 def test_gateway_allowlist_from_settings():
-    s = get_settings()
-    assert "OpenAI" in s.allowed_providers
+    # The allowlist is configuration-driven (Phase 3 uses the free-tier
+    # providers); assert parsing behaviour, not a specific provider name.
+    s = Settings(openrouter_allowed_providers="Nvidia, Google ,Meta")
+    assert s.allowed_providers == ["Nvidia", "Google", "Meta"]
+    assert get_settings().allowed_providers  # env-configured list is non-empty

@@ -20,6 +20,7 @@ class CurrentUser:
     id: int
     email: str
     role: Role
+    business_user_id: int | None = None
 
 
 def get_current_user(
@@ -33,7 +34,10 @@ def get_current_user(
     user = db.query(UserApp).filter(UserApp.email == email).one_or_none()
     if user is None or not user.is_active:
         raise AuthError("User not found or inactive")
-    return CurrentUser(id=user.id, email=user.email, role=user.role)
+    return CurrentUser(
+        id=user.id, email=user.email, role=user.role,
+        business_user_id=user.business_user_id,
+    )
 
 
 def require_role(*roles: Role):

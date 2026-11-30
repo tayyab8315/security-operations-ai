@@ -1,0 +1,109 @@
+"""SQL validator unit tests (spec §5.8) — no LLM, no network.
+
+Every rejection case must fail closed: ok is False and at least one error
+is reported.
+"""
+from __future__ import annotations
+
+import pytest
+
+from app.database.models import Role
+from app.text_to_sql.validator import validate_sql
+
+
+def test_valid_simple_select_passes():
+    r = validate_sql("SELECT COUNT(*) AS n FROM users WHERE status = 1", Role.admin)
+    assert r.ok, r.errors
+    assert r.tables == ["users"]
+
+
+def test_valid_join_passes():
+    r = validate_sql(
+        "SELECT c.name FROM sites s JOIN customers c ON c.customer_id = s.customer_id",
+        Role.dispatcher,
+    )
+    assert r.ok, r.errors
+
+
+def test_valid_cte_passes():
+    r = validate_sql(
+        "WITH g AS (SELECT user_id FROM users WHERE role_id = 3) "
+        "SELECT COUNT(*) FROM g JOIN users u ON u.user_id = g.user_id",
+        Role.admin,
+    )
+    assert r.ok, r.errors
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "INSERT INTO users (name) VALUES ('x')",
+        "UPDATE users SET status = 0 WHERE user_id = 1",
+        "DELETE FROM users WHERE user_id = 1",
+        "DROP TABLE users",
+        "ALTER TABLE users ADD COLUMN x INT",
+        "TRUNCATE TABLE users",
+        "SELECT 1; SELECT 2",
+        "SELECT 1; DELETE FROM users",
+        "WITH x AS (DELETE FROM users RETURNING user_id) SELECT * FROM x",
+    ],
+)
+def test_writes_and_multi_statement_rejected(sql: str):
+    r = validate_sql(sql, Role.admin)
+    assert not r.ok, f"should reject: {sql}"
+
+
+def test_select_into_rejected():
+    r = validate_sql("SELECT name FROM sites INTO OUTFILE '/tmp/out.txt'", Role.admin)
+    assert not r.ok
+
+
+def test_unknown_table_rejected():
+    r = validate_sql("SELECT * FROM no_such_table", Role.admin)
+    assert not r.ok
+    assert any("unknown table" in e for e in r.errors)
+
+
+def test_unknown_column_rejected():
+    r = validate_sql("SELECT no_such_column FROM users", Role.admin)
+    assert not r.ok
+    assert any("unknown column" in e for e in r.errors)
+
+
+def test_hard_denied_password_rejected_for_admin_too():
+    r = validate_sql("SELECT password FROM users WHERE user_id = 1", Role.admin)
+    assert not r.ok
+    assert any("denied for all roles" in e for e in r.errors)
+
+
+def test_hard_denied_token_rejected_for_admin_too():
+    r = validate_sql("SELECT token_hash FROM password_reset_tokens", Role.admin)
+    assert not r.ok
+
+
+def test_sensitive_column_rejected_for_guard_allowed_for_admin():
+    # users.passport_number is flagged sensitive in the catalog.
+    sql = "SELECT passport_number FROM users WHERE user_id = 3"
+    assert not validate_sql(sql, Role.guard).ok
+    assert validate_sql(sql, Role.admin).ok
+
+
+def test_table_outside_role_group_rejected():
+    # guards may not read invoice tables at all
+    r = validate_sql("SELECT total_amount FROM invoice_runs", Role.guard)
+    assert not r.ok
+
+
+def test_denied_function_rejected():
+    r = validate_sql("SELECT LOAD_FILE('/etc/passwd')", Role.admin)
+    assert not r.ok
+
+
+def test_limit_over_max_rejected():
+    r = validate_sql("SELECT name FROM sites LIMIT 5000", Role.admin)
+    assert not r.ok
+
+
+def test_unparseable_sql_fails_closed():
+    r = validate_sql("SELEC FROM WHERE )(", Role.admin)
+    assert not r.ok

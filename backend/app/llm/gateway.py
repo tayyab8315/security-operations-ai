@@ -11,6 +11,7 @@ Centralized, configuration-driven access to OpenRouter:
 """
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass
 
@@ -94,6 +95,15 @@ class OpenRouterGateway:
             "Content-Type": "application/json",
         }
         url = f"{self.settings.openrouter_base_url.rstrip('/')}/chat/completions"
+        # Environment note: this VM reaches the internet only through the
+        # egress proxy in HTTPS_PROXY, and its NO_PROXY value contains
+        # bracketed IPv6 entries (e.g. "[::1]") that httpx cannot parse —
+        # client construction crashes on them. Sanitize NO_PROXY in-process
+        # to the plain loopback entries before creating the client.
+        for var in ("NO_PROXY", "no_proxy"):
+            value = os.environ.get(var, "")
+            if "[" in value:
+                os.environ[var] = "localhost,127.0.0.1"
         last_exc: Exception | None = None
         for attempt in range(self.settings.openrouter_max_retries + 1):
             try:
@@ -106,6 +116,10 @@ class OpenRouterGateway:
                 return resp.json()
             except AppError as exc:
                 last_exc = exc
+                if attempt < self.settings.openrouter_max_retries:
+                    time.sleep(2**attempt)
+            except httpx.HTTPError as exc:
+                last_exc = AppError(f"OpenRouter transport error: {type(exc).__name__}")
                 if attempt < self.settings.openrouter_max_retries:
                     time.sleep(2**attempt)
         assert last_exc is not None
