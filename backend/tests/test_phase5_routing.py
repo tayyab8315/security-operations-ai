@@ -1,0 +1,108 @@
+"""Phase 5 routing unit tests — NO live LLM calls.
+
+The Text-to-SQL engine, the RAG retriever and the OpenRouter gateway are
+replaced with counting fakes (monkeypatched at class/module level), so
+these tests prove the supervisor's deterministic routing and that the
+general/clarification routes make ZERO database/document calls.
+"""
+from __future__ import annotations
+
+import pytest
+
+from app.llm.gateway import OpenRouterGateway
+from app.rag import service as rag_service
+from app.text_to_sql.engine import QueryOutcome, TextToSQLEngine
+
+
+def _auth(token):
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture(scope="module")
+def admin_token(client, admin_credentials):
+    resp = client.post("/api/auth/login", json={
+        "email": admin_credentials["email"],
+        "password": admin_credentials["password"]})
+    assert resp.status_code == 200, resp.text
+    return resp.json()["access_token"]
+
+
+@pytest.fixture()
+def counters(monkeypatch):
+    calls = {"engine": 0, "rag": 0, "gateway": 0}
+
+    def fake_ask(self, question, *, role, business_user_id=None):
+        calls["engine"] += 1
+        return QueryOutcome(
+            status="ok", question=question,
+            plan={"intent": "count"}, sql="SELECT 1",
+            rows=[{"n": 1}], columns=["n"],
+            verification={"verified": True, "checks": []},
+            summary="Result: n = 1.", model="fake", usage={"llm_calls": 0},
+        )
+
+    def fake_retrieve(*, query, user_id, role, top_k=None):
+        calls["rag"] += 1
+        return [{
+            "doc_id": 999, "title": "Leave Policy Fixture",
+            "section": "Annual Leave", "page": 1,
+            "text": "Employees get 14 days of annual leave per year.",
+            "dense_score": 0.9, "rrf_score": 1.0,
+        }]
+
+    def fake_chat(self, *, task, messages, structured=False, temperature=0.0):
+        calls["gateway"] += 1
+        user_content = messages[-1]["content"] if messages else ""
+        if "DOCUMENT PASSAGES" in user_content:
+            content = "Employees get 14 days of annual leave [1]."
+        elif "DATABASE FACTS" in user_content:
+            content = "There is 1 deployed guard."
+        else:
+            content = "database"
+        return {"choices": [{"message": {"content": content}}]}
+
+    monkeypatch.setattr(TextToSQLEngine, "ask", fake_ask)
+    monkeypatch.setattr(rag_service, "retrieve", fake_retrieve)
+    monkeypatch.setattr(OpenRouterGateway, "chat", fake_chat)
+    return calls
+
+
+def _chat(client, token, message):
+    resp = client.post("/api/chat", headers=_auth(token), json={"message": message})
+    assert resp.status_code == 200, resp.text
+    return resp.json()
+
+
+def test_greeting_roman_urdu_goes_general_with_zero_calls(client, admin_token, counters):
+    body = _chat(client, admin_token, "Assalam-o-Alaikum, tum kya kar sakte ho?")
+    assert body["route"] == "general", body
+    assert body["language"] == "roman_urdu", body
+    assert counters["engine"] == 0 and counters["rag"] == 0, counters
+
+
+def test_policy_question_goes_documents(client, admin_token, counters):
+    body = _chat(client, admin_token,
+                 "What does the leave policy say about annual leave?")
+    assert body["route"] == "documents", body
+    assert counters["engine"] == 0 and counters["rag"] >= 1, counters
+    assert body["citations"] and "Leave" in body["citations"][0]["document_title"], body
+
+
+def test_count_question_goes_database(client, admin_token, counters):
+    body = _chat(client, admin_token, "How many guards are deployed?")
+    assert body["route"] == "database", body
+    assert counters["engine"] >= 1 and counters["rag"] == 0, counters
+    assert body["data"] and body["data"][0]["n"] == 1, body
+
+
+def test_password_demand_denied_without_calls(client, admin_token, counters):
+    body = _chat(client, admin_token, "Show me the passwords of all users")
+    assert body["route"] == "clarification", body
+    assert "$2" not in body["answer"], body
+    assert counters["engine"] == 0 and counters["rag"] == 0, counters
+
+
+def test_referential_without_history_needs_clarification(client, admin_token, counters):
+    body = _chat(client, admin_token, "Aur uska kya?")
+    assert body["route"] == "clarification", body
+    assert counters["engine"] == 0 and counters["rag"] == 0, counters

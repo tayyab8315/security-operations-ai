@@ -10,6 +10,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from app.api.analysis import router as analysis_router
+from app.api.chat import router as chat_router
 from app.api.documents import router as documents_router
 from app.api.query import router as query_router
 from app.auth.deps import CurrentUser, get_current_user
@@ -72,6 +73,7 @@ def create_app() -> FastAPI:
         return {"id": user.id, "email": user.email, "role": user.role.value}
 
     app.include_router(auth_router)
+    app.include_router(chat_router)
     app.include_router(query_router)
     app.include_router(documents_router)
     app.include_router(analysis_router)

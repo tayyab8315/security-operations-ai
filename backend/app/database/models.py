@@ -100,6 +100,46 @@ class Document(Base):
     __table_args__ = (UniqueConstraint("owner_id", "sha256", name="uq_document_owner_sha"),)
 
 
+class Conversation(Base):
+    """A chat conversation (Phase 5). Owned by exactly one app user;
+    LangGraph checkpoints for it live in the checkpointer's own tables
+    under thread_id 'conv-<id>'; this table + chat_messages are the
+    API-visible log."""
+
+    __tablename__ = "conversations"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users_app.id"), nullable=False, index=True
+    )
+    title: Mapped[str] = mapped_column(String(300), nullable=False, default="")
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+
+class ChatMessage(Base):
+    """One message in a conversation (user or assistant)."""
+
+    __tablename__ = "chat_messages"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    conversation_id: Mapped[int] = mapped_column(
+        ForeignKey("conversations.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    role: Mapped[str] = mapped_column(String(20), nullable=False)  # user | assistant
+    text: Mapped[str] = mapped_column(String, nullable=False)
+    route: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+
 class DocumentChunk(Base):
     """Chunk metadata for citations/deletion (text itself is in Qdrant)."""
 
