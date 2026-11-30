@@ -1,0 +1,13 @@
+date,guard_name,site,status,hours
+2026-10-01,Guard One,Acme Tower,present,12
+2026-10-01,Guard Two,Acme Tower,present,12
+2026-10-01,Guard Three,Harbor Mall,late,11
+2026-10-02,Guard One,Acme Tower,present,12
+2026-10-02,Guard Two,Acme Tower,absent,0
+2026-10-02,Guard Three,Harbor Mall,present,12
+2026-10-03,Guard One,Harbor Mall,present,12
+2026-10-03,Guard Two,Acme Tower,present,12
+2026-10-03,Guard Three,Harbor Mall,present,
+2026-10-04,Guard One,Acme Tower,late,11
+2026-10-04,Guard Two,Harbor Mall,present,12
+2026-10-04,Guard Three,Harbor Mall,present,12

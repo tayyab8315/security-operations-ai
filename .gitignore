@@ -18,3 +18,6 @@ __pycache__/
 tools/
 *.log
 dump.rdb
+
+# Phase 4: uploaded document storage (may contain real company documents)
+storage/

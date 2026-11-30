@@ -59,6 +59,23 @@ class Settings(BaseSettings):
 
     schema_catalog_path: str = "docs/schema_catalog.json"
 
+    # --- Phase 4: document RAG + spreadsheet analysis ---
+    document_storage_dir: str = "storage/documents"
+    document_max_size_mb: int = 20
+    embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
+    qdrant_documents_collection: str = "documents"
+    rag_top_k: int = 5
+    rag_candidate_k: int = 30
+    rag_min_dense_score: float = 0.22
+    chunk_target_chars: int = 800
+    chunk_overlap_chars: int = 100
+    spreadsheet_max_rows: int = 20000
+
+    @property
+    def document_storage_root(self) -> Path:
+        p = Path(self.document_storage_dir)
+        return p if p.is_absolute() else PROJECT_ROOT / p
+
     @property
     def business_db_url(self) -> str:
         return (

@@ -72,3 +72,45 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc), index=True
     )
+
+
+class Document(Base):
+    """An uploaded document (Phase 4). File lives in document storage;
+    chunks live in Qdrant with metadata mirrored in document_chunks."""
+
+    __tablename__ = "documents"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("users_app.id"), nullable=False, index=True)
+    title: Mapped[str] = mapped_column(String(500), nullable=False)
+    filename: Mapped[str] = mapped_column(String(500), nullable=False)
+    mime: Mapped[str] = mapped_column(String(150), nullable=False)
+    size: Mapped[int] = mapped_column(Integer, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
+    allowed_roles: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    # indexed | needs_ocr | failed
+    status: Mapped[str] = mapped_column(String(30), nullable=False, default="indexed")
+    chunk_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    ocr_engine: Mapped[str | None] = mapped_column(String(60), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=lambda: datetime.now(timezone.utc)
+    )
+
+    __table_args__ = (UniqueConstraint("owner_id", "sha256", name="uq_document_owner_sha"),)
+
+
+class DocumentChunk(Base):
+    """Chunk metadata for citations/deletion (text itself is in Qdrant)."""
+
+    __tablename__ = "document_chunks"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    document_id: Mapped[int] = mapped_column(
+        ForeignKey("documents.id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    chunk_index: Mapped[int] = mapped_column(Integer, nullable=False)
+    section: Mapped[str] = mapped_column(String(500), nullable=False, default="")
+    page: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    char_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    point_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
