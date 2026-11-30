@@ -123,15 +123,18 @@ them; they are placeholders in the test data.
   role-based and designation-based signals coincide exactly.
 - **Not yet known:** which signal is authoritative if they diverge in real data (Open Question Q7).
 
-### 5.2 Active guard
-- **Candidate A:** guard (per 5.1) with `users.status = 1` (per CONFIRMED rule C2).
-  → In current data: only user_id 3 qualifies (user_id 4 has `users.status = 0`).
-- **Candidate B:** guard with `users.employment_status = 'active'`.
-  → In current data: both user_id 3 and 4 qualify (user 4 is `employment_status='active'`
-  despite `users.status = 0`).
-- **Evidence conflict:** the two candidates give different answers on the supplied
-  data. This must be resolved by the owner (Open Question Q1) before "active guard"
-  counts can be reported as verified.
+### 5.2 Active guard — CONFIRMED (owner, 2026-11-30)
+- **Owner's definitions:** `users.status` (1/0) states whether the employee is
+  still with the company — **1 = active / still employed, 0 = has left**.
+  `users.employment_status` states the current employment stage —
+  `probation` or `active` — i.e. how the person is currently working; it does
+  NOT override `users.status`.
+- **Definition:** guard (per 5.1) with `users.status = 1`.
+  → In current data: **1 active guard** (user_id 3 only).
+- **Data inconsistency noted:** user_id 4 has `users.status = 0` (has left) but
+  `employment_status = 'active'`. Per the owner's definitions the status=0
+  governs: user_id 4 is a former employee, and the `employment_status` value is
+  stale. He does NOT count as an active guard.
 
 ### 5.3 Deployed guard
 - **Candidate:** a guard with a row in `shift_assignments` where
@@ -140,8 +143,11 @@ them; they are placeholders in the test data.
   (× 2: user_id 3 → shift 1, user_id 4 → shift 2). No other deployment table or
   status value exists in the schema.
 - **Complications:**
-  - One of the two deployed assignments belongs to user_id 4, whose `users.status = 0`
-    (inactive/blocked per C2). Whether such a guard counts as "deployed" is unresolved (Q2).
+  - One of the two deployed assignments belongs to user_id 4, whose `users.status = 0`.
+    **RESOLVED (owner definitions, 2026-11-30):** status=0 means the employee has
+    left, so he does NOT count as deployed. Deployed (active) guards = deployed
+    assignments joined to users with `users.status = 1` → **1** in current data
+    (raw assignment rows: 2).
   - `shift_assignments` has **no date columns**; any time semantics ("deployed now"
     vs "deployed ever") can only come from the linked `shifts.starts_at` / `ends_at` (Q3).
 
@@ -167,18 +173,20 @@ them; they are placeholders in the test data.
 
 ## 6. Open Questions (for owner confirmation)
 
-- **Q1 — Which column governs whether a user is "active"?** `users.status` (1/0,
-  CONFIRMED rule) or `users.employment_status` (`active`/`probation`)? They conflict
-  for user_id 4 (`status = 0` but `employment_status = 'active'`), so "active guard"
-  counts differ depending on the answer.
-- **Q2 — Deployed vs blocked:** user_id 4 is `users.status = 0` (inactive/blocked per
-  C2) yet holds a `shift_assignments` row with `status = 'deployed'`. Does that guard
-  count as deployed?
+- **Q1 — RESOLVED (owner, 2026-11-30):** `users.status` governs: 1 = still
+  employed/active, 0 = has left. `employment_status` is only the employment
+  stage (probation/active). See §5.2.
+- **Q2 — RESOLVED (owner, 2026-11-30):** a guard with `users.status = 0` (has
+  left) does NOT count as deployed even if a `shift_assignments` row exists.
+  See §5.3.
 - **Q3 — Deployment time semantics:** `shift_assignments` has no dates. Should
   "deployed" mean *has a deployed assignment at any time*, or *deployed within the
   linked shift's `starts_at`–`ends_at` window*, or *deployed today*?
-- **Q4 — Probation:** `users.employment_status = 'probation'` (user_id 6, CCTV
-  Operator). Does probation count as active employment for headcount questions?
+- **Q4 — RESOLVED (owner, 2026-11-30):** `employment_status` describes the
+  working stage; `probation` is a working employee (still employed, provided
+  `users.status = 1`). Probation therefore counts as employed/working for
+  headcount; it is distinct from the confirmed-active stage only when a
+  question asks about stage specifically.
 - **Q5 — Site status vocabulary:** only `open` occurs in `sites.status`. What values
   indicate a closed/inactive site in real data?
 - **Q6 — Synthetic status vocabularies:** the 16 columns in §4 contain only

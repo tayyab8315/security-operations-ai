@@ -1,0 +1,75 @@
+"""FastAPI application factory.
+
+Phase 2 surface: /health (liveness), /ready (dependency readiness),
+/api/auth/login, /api/auth/me. Chat and admin surfaces arrive in later phases.
+"""
+from __future__ import annotations
+
+from fastapi import Depends, FastAPI, Request
+from fastapi.responses import JSONResponse
+from sqlalchemy import text
+
+from app.auth.deps import CurrentUser, get_current_user
+from app.auth.router import router as auth_router
+from app.core.cache import redis_health
+from app.core.errors import AppError
+from app.core.logging import configure_logging, get_logger
+from app.core.vector import qdrant_health
+from app.database.business import business_db_health
+from app.database.session import get_session_factory
+from app.llm.gateway import OpenRouterGateway
+
+log = get_logger("app")
+
+
+def _app_db_health() -> dict:
+    try:
+        factory = get_session_factory()
+        with factory() as session:
+            session.execute(text("SELECT 1"))
+        return {"status": "up"}
+    except Exception as exc:  # noqa: BLE001
+        return {"status": "down", "error": type(exc).__name__}
+
+
+def create_app() -> FastAPI:
+    configure_logging()
+    app = FastAPI(title="Enterprise Security Company AI Assistant", version="0.2.0")
+
+    @app.exception_handler(AppError)
+    async def app_error_handler(_: Request, exc: AppError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": {"code": exc.code, "message": exc.message}},
+        )
+
+    @app.get("/health")
+    def health() -> dict:
+        return {"status": "ok"}
+
+    @app.get("/ready")
+    def ready() -> dict:
+        gateway = OpenRouterGateway().config_check()
+        checks = {
+            "app_db": _app_db_health(),
+            "business_db": business_db_health(),
+            "redis": redis_health(),
+            "qdrant": qdrant_health(),
+            "llm_gateway": {
+                "status": "configured" if gateway.configured else "not_configured",
+                "reason": gateway.reason,
+            },
+        }
+        hard = ("app_db", "business_db", "redis", "qdrant")
+        status = "ready" if all(checks[k]["status"] in ("up",) for k in hard) else "degraded"
+        return {"status": status, "checks": checks}
+
+    @app.get("/api/auth/me")
+    def me(user: CurrentUser = Depends(get_current_user)) -> dict:
+        return {"id": user.id, "email": user.email, "role": user.role.value}
+
+    app.include_router(auth_router)
+    return app
+
+
+app = create_app()
