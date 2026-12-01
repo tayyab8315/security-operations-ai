@@ -121,3 +121,58 @@ def confirmed_count_errors(question, sql):
         else:
             return ["confirmed simple count has an unexpected filter"]
     return [] if found == required else ["confirmed count requires all approved business filters"]
+
+
+def fanout_errors(tree, catalog):
+    """Reject an obvious parent-level SUM/AVG across nonunique direct FK children.
+
+    Conservative check on direct physical aliases only. Derived preaggregated
+    sources and general multihop cardinality need separate lineage analysis.
+    """
+    errors = []
+    for scope in traverse_scope(tree):
+        if not isinstance(scope.expression, exp.Select):
+            continue
+        physical = {a.lower(): source.name.lower()
+                    for a, (_, source) in scope.selected_sources.items()
+                    if isinstance(source, exp.Table)}
+        if len(physical) < 2:
+            continue
+        multiplying = set()
+        for child, child_name in physical.items():
+            info = catalog.table(child_name)
+            if not info:
+                continue
+            for group in info.foreign_key_groups or [[fk] for fk in info.foreign_keys]:
+                cols = {fk["column"] for fk in group}
+                unique = bool(info.primary_key) and set(info.primary_key) <= cols
+                unique |= len(cols) == 1 and any(
+                    c.name in cols and c.key == "UNI" for c in info.columns
+                )
+                if unique:
+                    continue
+                for parent, parent_name in physical.items():
+                    if parent == child or not all(fk["referenced_table"] == parent_name for fk in group):
+                        continue
+                    required = {(fk["column"], fk["referenced_column"]) for fk in group}
+                    for join in scope.expression.args.get("joins") or []:
+                        if join.this.alias_or_name.lower() not in (child, parent):
+                            continue
+                        found = set()
+                        for p in conjuncts(join.args.get("on")):
+                            if isinstance(p, exp.EQ) and isinstance(p.this, exp.Column) and isinstance(p.expression, exp.Column):
+                                a, b = p.this, p.expression
+                                if (a.table.lower(), b.table.lower()) == (child, parent):
+                                    found.add((a.name.lower(), b.name.lower()))
+                                elif (a.table.lower(), b.table.lower()) == (parent, child):
+                                    found.add((b.name.lower(), a.name.lower()))
+                        if required <= found:
+                            multiplying.add(parent)
+        for node in scope.expression.walk():
+            if not isinstance(node, (exp.Sum, exp.Avg)):
+                continue
+            if node.find_ancestor(exp.Select) is not scope.expression:
+                continue
+            if any(c.table.lower() in multiplying for c in node.find_all(exp.Column)):
+                errors.append("parent aggregate may be multiplied by child rows; preaggregate or use EXISTS")
+    return errors

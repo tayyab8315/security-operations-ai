@@ -88,6 +88,10 @@ class Settings(BaseSettings):
     gemini_max_tokens: int = 2048
 
     schema_catalog_path: str = "docs/schema_catalog.json"
+    # Opt-in fail-closed metadata drift check and additional model review.
+    # The review adds provider calls and is not a proof of correctness.
+    sql_schema_drift_check: bool = False
+    sql_semantic_review_enabled: bool = False
     schema_semantic_enabled: bool = True
     schema_min_semantic_score: float = 0.30
     rag_adaptive_enabled: bool = True

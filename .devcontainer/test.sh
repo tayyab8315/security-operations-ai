@@ -7,5 +7,5 @@ if [ "$#" -gt 0 ] && [ "$1" = "--full" ]; then
   ../.venv/bin/python -m pytest tests/ -q "$@"
 else
   ../.venv/bin/python -m pytest -q tests/test_sql_validator.py tests/test_gateway_providers.py \
-    tests/test_agent_tools.py tests/test_retrieval_ranking.py "$@"
+    tests/test_agent_tools.py tests/test_retrieval_ranking.py tests/test_sql_correctness.py "$@"
 fi

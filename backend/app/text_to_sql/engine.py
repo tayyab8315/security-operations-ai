@@ -342,6 +342,17 @@ class TextToSQLEngine:
         self._completion_tokens = 0
         outcome = QueryOutcome(status="error", question=question)
 
+        if self.settings.sql_schema_drift_check:
+            from app.schema_catalog.drift import ensure_current
+            try:
+                drift = ensure_current(self.catalog)
+            except Exception:
+                outcome.error = "Live schema could not be verified; query not executed."
+                return outcome
+            if drift:
+                outcome.error = "Live schema differs from the approved catalog; metadata review is required."
+                return outcome
+
         linked = link_schema(question, self.catalog, role=role)
         if not linked.tables:
             outcome.status = "clarification"
@@ -453,6 +464,23 @@ class TextToSQLEngine:
                     outcome.status = "denied"
                     outcome.error = "Query over personal records was not restricted to the caller's own rows; denied rather than risk leaking other employees' data."
                     break
+
+            if self.settings.sql_semantic_review_enabled:
+                from app.text_to_sql.semantic_review import review_sql
+                try:
+                    supported, review_usage = review_sql(
+                        self.gateway, question=question, schema=schema_text,
+                        definitions=definitions, plan=outcome.plan, sql=sql,
+                    )
+                    self._llm_calls += 1
+                    self._prompt_tokens += int(review_usage.get("prompt_tokens") or 0)
+                    self._completion_tokens += int(review_usage.get("completion_tokens") or 0)
+                except Exception:
+                    outcome.error = "Independent SQL review unavailable; query not executed."
+                    break
+                if not supported:
+                    correction = "Independent reviewer could not establish semantic correctness. Recheck predicates, grain and business rules."
+                    continue
 
             try:
                 result = execute_sql(sql)
