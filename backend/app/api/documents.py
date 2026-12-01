@@ -86,6 +86,31 @@ def _query_with_topk(body: DocumentQuery, user: CurrentUser) -> dict:
     return {"status": "retrieved_only", "answer": None, "citations": [], "chunks": results}
 
 
+@router.get("")
+def list_documents(
+    user: CurrentUser = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Documents visible to the caller: their own uploads, documents whose
+    allowed_roles include their role, and (for admins) everything."""
+    docs = db.query(Document).order_by(Document.id.desc()).all()
+    visible = []
+    for d in docs:
+        if (
+            user.role == Role.admin
+            or d.owner_id == user.id
+            or user.role.value in (d.allowed_roles or [])
+        ):
+            visible.append({
+                "id": d.id, "title": d.title, "filename": d.filename,
+                "status": d.status, "chunk_count": d.chunk_count,
+                "allowed_roles": d.allowed_roles, "owner_id": d.owner_id,
+                "size": d.size,
+                "created_at": d.created_at.isoformat() if d.created_at else None,
+            })
+    return {"documents": visible}
+
+
 @router.delete("/{doc_id}")
 def remove_document(
     doc_id: int,

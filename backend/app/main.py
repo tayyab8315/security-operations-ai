@@ -12,6 +12,7 @@ from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from app.api.admin import router as admin_router
 from app.api.analysis import router as analysis_router
 from app.api.chat import router as chat_router
 from app.api.documents import router as documents_router
@@ -104,11 +105,57 @@ def create_app() -> FastAPI:
     def me(user: CurrentUser = Depends(get_current_user)) -> dict:
         return {"id": user.id, "email": user.email, "role": user.role.value}
 
+    # CORS: development frontend origin only (Vite dev server). In
+    # production the SPA is served by this same process (see below), so
+    # no cross-origin access is needed.
+    from fastapi.middleware.cors import CORSMiddleware
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+
     app.include_router(auth_router)
     app.include_router(chat_router)
     app.include_router(query_router)
     app.include_router(documents_router)
     app.include_router(analysis_router)
+    app.include_router(admin_router)
+
+    # Production SPA serving (Phase 6): if frontend/dist exists, serve it
+    # from this process so one port serves API + UI. API routes are
+    # registered first and take precedence; the catch-all below only
+    # handles non-API GETs (SPA client-side routing fallback).
+    from fastapi.responses import FileResponse
+    from fastapi.staticfiles import StaticFiles
+
+    from app.core.config import PROJECT_ROOT
+
+    frontend_dist = PROJECT_ROOT / "frontend" / "dist"
+    if frontend_dist.is_dir():
+        assets_dir = frontend_dist / "assets"
+        if assets_dir.is_dir():
+            app.mount(
+                "/assets",
+                StaticFiles(directory=str(assets_dir)),
+                name="frontend-assets",
+            )
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def spa_fallback(full_path: str):
+            if full_path.startswith(("api/", "health", "ready", "docs",
+                                     "openapi.json", "redoc")):
+                err = AppError("Not found")
+                err.status_code = 404
+                raise err
+            candidate = frontend_dist / full_path
+            if full_path and candidate.is_file():
+                return FileResponse(str(candidate))
+            return FileResponse(str(frontend_dist / "index.html"))
+
     return app
 
 

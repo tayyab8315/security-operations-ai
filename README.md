@@ -16,7 +16,22 @@ the owner's supplied files, outside this repository).
   (attachment inspected and preserved, isolated restore done and reconciled,
   schema catalogued, business-metadata draft awaiting owner approval of the
   inferred items).
-- Phase 2 — Core infrastructure: not started.
+- **Phase 2 — Core infrastructure: COMPLETE** (native MariaDB/PostgreSQL/
+  Redis/Qdrant, JWT auth + RBAC, audit log, read-only business access).
+- **Phase 3 — Text-to-SQL engine: COMPLETE** (dynamic generation, SQLGlot
+  validation, read-only execution, guard row-scoping; 15/15 dev eval).
+- **Phase 4 — Document RAG + spreadsheet analysis: COMPLETE** (OCR of the
+  real policy corpus, hybrid Qdrant retrieval with in-query permission
+  filtering, cited grounded answers; real-corpus retrieval 10/10).
+- **Phase 5 — Agentic orchestration: COMPLETE** (LangGraph supervisor,
+  PostgreSQL conversation memory, multilingual incl. Roman Urdu retrieval
+  fix; live suite 9/10 with the one failure proven flaky on re-run).
+- **Phase 6 — Frontend + administration: COMPLETE** (React/TypeScript UI
+  in `frontend/` — chat, documents, spreadsheet analysis — plus an admin
+  portal and admin APIs; production build is served by FastAPI itself.
+  See `frontend/README.md` and `docs/phase6_report.md`.)
+- Phase 7 — Testing & optimization: not started.
+- Phase 8 — Production delivery: not started.
 
 ## Phase 1 documents
 
