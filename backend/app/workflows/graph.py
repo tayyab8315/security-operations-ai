@@ -33,6 +33,7 @@ from app.text_to_sql.engine import TextToSQLEngine
 from app.workflows.agent_tools import run_hybrid_tools, check_draft
 from app.workflows.response_format import route_instructions, route_format_error
 from app.workflows import intent
+from app.agents import conversation
 from app.workflows.memory import get_checkpointer, thread_id_for
 
 log = get_logger("workflows.graph")
@@ -175,9 +176,7 @@ class ChatWorkflow:
             if decision.is_follow_up and not previous:
                 return {**common, "route": "clarification"}
             if decision.route == "general":
-                if decision.social_act is None:
-                    raise ValueError("social act missing")
-                return {**common, "route": "general", "social_act": decision.social_act}
+                return {**common, "route": "general", "social_act": decision.social_act or "acknowledgement"}
             if decision.route == "hybrid":
                 if not (decision.database_question or "").strip() or not (decision.document_question or "").strip():
                     raise ValueError("hybrid subquestions missing")
@@ -261,7 +260,7 @@ class ChatWorkflow:
         language = state["detected_language"]
         route = state.get("route")
         if route == "out_of_scope":
-            return {"final_answer": intent.scope_reply(language)}
+            return {"final_answer": conversation.respond(self, state)}
         if route == "spreadsheet":
             return {"final_answer": _text("spreadsheet", language)}
         if route == "company_writing":
@@ -285,19 +284,7 @@ class ChatWorkflow:
             except (AppError, ValueError, TypeError, KeyError, IndexError, AttributeError):
                 pass
             return {"final_answer": intent.scope_reply(language, unavailable=True)}
-        # Only a validated social-act label reaches the social generator.
-        act = state.get("social_act") or "capabilities"
-        reply = intent.social_fallback(act, language)
-        try:
-            generated = self._llm_text(task="response", system=intent.social_prompt(language),
-                                       user=json.dumps({"social_act": act}))
-            if generated and len(generated) <= 400:
-                reply = generated
-        except (AppError, ValueError, TypeError, KeyError, IndexError, AttributeError):
-            pass
-        if act in ("capabilities", "greeting_and_capabilities"):
-            reply = (reply + " " + intent.capabilities(language)).strip()
-        return {"final_answer": reply}
+        return {"final_answer": conversation.respond(self, state)}
 
     def node_clarify(self, state: ChatState) -> dict:
         if not state.get("final_answer"):
@@ -589,12 +576,6 @@ def _jsonable(row: dict) -> dict:
     return out
 
 
-# Shared instance used by the API layer.
-_workflow: ChatWorkflow | None = None
-
-
 def get_workflow() -> ChatWorkflow:
-    global _workflow
-    if _workflow is None:
-        _workflow = ChatWorkflow()
-    return _workflow
+    # Per-request counters and SQL engine; PostgreSQL persistence is shared.
+    return ChatWorkflow()

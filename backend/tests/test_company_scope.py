@@ -36,7 +36,7 @@ def test_out_of_scope_route_is_tool_free(question):
     assert result["route"] == "out_of_scope"
     answer = w.node_general({**request, **result})["final_answer"]
     assert "outside" in answer and "company" in answer
-    assert len(seen) == 1
+    assert len(seen) >= 1
     assert json.loads(seen[0]["messages"][-1]["content"])["original_question"] == question
 
 
@@ -61,7 +61,7 @@ def test_hybrid_requires_decomposed_questions():
     assert result["sub_doc_question"] == "What is our deployment policy?"
 
 
-@pytest.mark.parametrize("decision", [{"route": "web"}, {"route": "general"}, {"route": "database", "extra": True}])
+@pytest.mark.parametrize("decision", [{"route": "web"}, {"route": "database", "extra": True}])
 def test_invalid_classification_fails_closed(decision):
     w, _ = workflow_for(decision)
     assert w.node_supervisor(state("Hello"))["route"] == "clarification"
@@ -73,12 +73,18 @@ def test_sensitive_gate_precedes_router():
     assert seen == []
 
 
-def test_social_generation_receives_only_enum():
-    w, seen = workflow_for({"route": "general", "social_act": "thanks"})
-    request = state("Thank you for the private payroll records", history=[{"role": "assistant", "text": "private data"}])
+def test_social_generation_receives_original_question_without_private_results():
+    w, seen = workflow_for({"route": "general", "social_act": "identity"})
+    request = state("tm ldky ho ya ldki ho?", history=[{"role": "assistant", "text": "private data"}])
     route = w.node_supervisor(request)
-    w._llm_text = lambda **kw: "You're very welcome!" if json.loads(kw["user"]) == {"social_act": "thanks"} else "FAIL"
-    assert w.node_general({**request, **route})["final_answer"] == "You're very welcome!"
+    def generate(**kw):
+        payload = json.loads(kw["user"])
+        assert payload["original_question"] == request["raw_question"]
+        assert "private data" not in kw["user"]
+        return "I am an AI assistant; I have no gender."
+    w._llm_text = generate
+    w.gateway = SimpleNamespace(chat=lambda **kw: {"choices": [{"message": {"content": '{"accepted": true}'}}]})
+    assert w.node_general({**request, **route})["final_answer"] == "I am an AI assistant; I have no gender."
 
 
 def test_topic_change_not_rewritten_as_employee():

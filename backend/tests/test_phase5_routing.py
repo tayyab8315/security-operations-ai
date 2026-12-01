@@ -67,9 +67,11 @@ def counters(monkeypatch):
             else:
                 content = json.dumps({"route": "database"})
         elif task == "verification":
-            content = json.dumps({"supported": True, "issues": []})
-        elif "social_act" in user_content:
-            content = "Assalam-o-Alaikum! Aapki kya madad karun?"
+            content = json.dumps({"supported": True, "issues": [], "accepted": True})
+        elif "social_act_hint" in user_content:
+            payload = json.loads(user_content)
+            content = ("I specialize in company operations." if payload["route"] == "out_of_scope"
+                       else "Assalam-o-Alaikum! Aapki kya madad karun?")
         elif "DOCUMENT PASSAGES" in user_content:
             content = "Employees get 14 days of annual leave [1]."
         elif "DATABASE FACTS" in user_content:
@@ -138,4 +140,4 @@ def test_out_of_scope_uses_no_company_tools(client, admin_token, counters):
     assert "company" in body["answer"].lower()
     assert body["sql"] is None and body["data"] == [] and body["citations"] == []
     assert counters["engine"] == 0 and counters["rag"] == 0, counters
-    assert counters["gateway"] == 1, counters
+    assert counters["gateway"] == 3, counters
