@@ -62,6 +62,15 @@ def fake_http(monkeypatch):
     return FakeClient
 
 
+class _IsolatedSettings(Settings):
+    """Mocked gateway tests must not inherit real deployment configuration."""
+
+    @classmethod
+    def settings_customise_sources(cls, settings_cls, init_settings,
+                                   env_settings, dotenv_settings, file_secret_settings):
+        return (init_settings,)
+
+
 def _settings(**overrides) -> Settings:
     base = dict(
         openrouter_api_key="or-test-key",
@@ -72,7 +81,7 @@ def _settings(**overrides) -> Settings:
         openrouter_fallback_models='',
     )
     base.update(overrides)
-    return Settings(**base)
+    return _IsolatedSettings(**base)
 
 
 def test_gemini_primary_success_path(fake_http):
@@ -217,3 +226,13 @@ def test_model_404_fallback(fake_http):
     gateway = OpenRouterGateway(_settings(llm_primary_provider="gemini",
         gemini_model="old", gemini_fallback_models="new"))
     assert gateway.chat(task="sql", messages=[])["model"] == "new"
+
+
+def test_mock_settings_ignore_deployment_environment(monkeypatch):
+    monkeypatch.setenv("LLM_PRIMARY_PROVIDER", "gemini")
+    monkeypatch.setenv("GEMINI_MODEL_SQL", "unexpected-deployment-model")
+    monkeypatch.setenv("GEMINI_MAX_TOKENS", "9999")
+    s = _settings(gemini_model="unit-test-model")
+    assert s.primary_provider == "openrouter"
+    assert s.gemini_model_for("sql") == "unit-test-model"
+    assert s.gemini_max_tokens == 2048

@@ -59,9 +59,15 @@ def test_select_into_rejected():
 
 
 def test_unknown_table_rejected():
-    r = validate_sql("SELECT * FROM no_such_table", Role.admin)
+    r = validate_sql("SELECT name FROM no_such_table", Role.admin)
     assert not r.ok
     assert any("unknown table" in e for e in r.errors)
+
+
+def test_unknown_table_with_wildcard_is_also_rejected():
+    r = validate_sql("SELECT * FROM no_such_table", Role.admin)
+    assert not r.ok
+    assert any("wildcards are forbidden" in e for e in r.errors)
 
 
 def test_unknown_column_rejected():
