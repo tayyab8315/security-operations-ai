@@ -40,6 +40,8 @@ def detect_language(text: str) -> str:
         return "english"
     strong = sum(1 for t in tokens if t in RU_STRONG)
     weak = sum(1 for t in tokens if t in RU_WEAK)
+    if len(tokens) == 1 and tokens[0] in {"salam", "salaam", "assalam", "shukriya", "aoa"}:
+        return "roman_urdu"
     if strong >= 1 and (strong + weak) >= 2:
         return "roman_urdu"
     if strong >= 2:
@@ -164,7 +166,9 @@ def deterministic_rewrite(current: str, history: list[dict]) -> str | None:
     m = re.match(r"(?:what about|how about|aur)\s+(.+?)\s*\??$", cur, flags=re.I)
     if m:
         name = m.group(1).strip()
-        if name and len(name) <= 60:
+        # Only explicit employee references qualify for this deterministic rewrite.
+        # Topic changes (e.g. "What about cricket?") must not become employee queries.
+        if name and len(name) <= 60 and re.match(r"^(?:guard|employee|supervisor)\s+\S", name, re.I):
             return (f"Give the employment details of the employee named "
                     f"{name}: name, users.status, employment_status and "
                     f"designation. Has {name} left the company?")

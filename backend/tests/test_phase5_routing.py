@@ -7,6 +7,7 @@ general/clarification routes make ZERO database/document calls.
 """
 from __future__ import annotations
 
+import json
 import pytest
 
 from app.llm.gateway import OpenRouterGateway
@@ -53,7 +54,21 @@ def counters(monkeypatch):
     def fake_chat(self, *, task, messages, structured=False, temperature=0.0):
         calls["gateway"] += 1
         user_content = messages[-1]["content"] if messages else ""
-        if "DOCUMENT PASSAGES" in user_content:
+        if task == "routing" and structured:
+            question = json.loads(user_content)["original_question"].lower()
+            if "alaikum" in question:
+                content = json.dumps({"route": "general", "social_act": "greeting_and_capabilities"})
+            elif "leave policy" in question:
+                content = json.dumps({"route": "documents"})
+            elif "football" in question:
+                content = json.dumps({"route": "out_of_scope"})
+            else:
+                content = json.dumps({"route": "database"})
+        elif task == "verification":
+            content = json.dumps({"supported": True, "issues": []})
+        elif "social_act" in user_content:
+            content = "Assalam-o-Alaikum! Aapki kya madad karun?"
+        elif "DOCUMENT PASSAGES" in user_content:
             content = "Employees get 14 days of annual leave [1]."
         elif "DATABASE FACTS" in user_content:
             content = "There is 1 deployed guard."

@@ -230,3 +230,5 @@ table.data th { background: var(--panel-2); font-weight: 600; }
 .assistant-text ul { margin: 0.3rem 0; padding-inline-start: 1.4rem; }
 .assistant-text .answer-heading { font-weight: 600; margin-top: 0.3rem; }
 .assistant-text code { font-size: 0.9em; }
+
+.badge.out_of_scope, .badge.company_writing { background: var(--badge-general); }
