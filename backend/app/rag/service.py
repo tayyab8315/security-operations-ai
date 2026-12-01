@@ -10,6 +10,9 @@ generated answer.
 from __future__ import annotations
 
 import re
+import json
+from app.core.errors import AppError
+from app.rag.ranking import rerank, merge_candidates
 
 from app.core.config import get_settings
 from app.llm.gateway import OpenRouterGateway
@@ -29,9 +32,34 @@ SYSTEM_PROMPT = (
 
 def retrieve(*, query: str, user_id: int, role: str, top_k: int | None = None) -> list[dict]:
     client = rag_store.get_client()
-    return rag_store.hybrid_search(
-        client, query=query, user_id=user_id, role=role, top_k=top_k
-    )
+    settings = get_settings()
+    limit = top_k or settings.rag_top_k
+    pool = max(limit, min(settings.rag_candidate_k, limit * 3))
+    def search(q):
+        return rag_store.hybrid_search(
+            client, query=q, user_id=user_id, role=role, top_k=pool
+        )
+    original = search(query)
+    candidates = original
+    best = max((r.get("dense_score") or 0.0 for r in original), default=0.0)
+    if settings.rag_adaptive_enabled and best < settings.rag_min_dense_score:
+        try:
+            body = OpenRouterGateway().chat(
+                task="rag", structured=True,
+                messages=[
+                    {"role": "system", "content":
+                     "Rewrite this search question in English for company policy retrieval. "
+                     "Preserve entities, dates and qualifiers; do not answer. "
+                     "Return JSON with only a query string."},
+                    {"role": "user", "content": query},
+                ],
+            )
+            rewritten = json.loads(body["choices"][0]["message"]["content"]).get("query")
+            if isinstance(rewritten, str) and 0 < len(rewritten.strip()) <= 2000 and rewritten.strip() != query.strip():
+                candidates = merge_candidates(original, search(rewritten.strip()))
+        except (AppError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+            pass
+    return rerank(query, candidates, limit)
 
 
 def answer_question(*, query: str, user_id: int, role: str) -> dict:
@@ -64,8 +92,10 @@ def answer_question(*, query: str, user_id: int, role: str) -> dict:
                 "citations": [], "chunks": results}
 
     cited_idx = sorted({int(m) for m in _MARKER.findall(text) if 1 <= int(m) <= len(results)})
-    if not cited_idx:
-        cited_idx = list(range(1, len(results) + 1))
+    markers = [int(m) for m in _MARKER.findall(text)]
+    if not cited_idx or any(not 1 <= n <= len(results) for n in markers):
+        return {"status": "insufficient_evidence", "answer": None,
+                "citations": [], "chunks": results}
     citations = [
         {"document_title": results[i - 1]["title"],
          "section": results[i - 1]["section"],

@@ -203,7 +203,7 @@ class TextToSQLEngine:
             "unless needs_clarification is true — never return sql as null. "
             "People and sites are identified by their name columns (users.name, "
             "sites.name): when a question names a person or site, match it with "
-            "= on the name column using the representative values below; do NOT "
+            "= on the name column using the supplied question; do NOT "
             "ask for clarification about such a name. If the question is "
             "materially ambiguous, set needs_clarification=true with a short "
             "clarification question and an empty sql string."
@@ -332,7 +332,7 @@ class TextToSQLEngine:
         self._completion_tokens = 0
         outcome = QueryOutcome(status="error", question=question)
 
-        linked = link_schema(question, self.catalog)
+        linked = link_schema(question, self.catalog, role=role)
         if not linked.tables:
             outcome.status = "clarification"
             outcome.error = "Could not identify any relevant table for this question."
@@ -374,7 +374,7 @@ class TextToSQLEngine:
                 if d not in definitions:
                     definitions.append(d)
         examples = retrieve_examples(question, linked.tables)
-        sample_values = "" if role == Role.guard else self._sample_values(view)
+        sample_values = ""  # Do not export raw business values in schema prompts.
 
         correction: str | None = None
         for attempt in range(MAX_CORRECTIONS + 1):
@@ -415,6 +415,10 @@ class TextToSQLEngine:
             validation = validate_sql(sql, role, self.catalog)
             if not validation.ok:
                 correction = _sanitize_error("; ".join(validation.errors))
+                continue
+
+            if not set(validation.tables).issubset(view):
+                correction = "SQL references tables outside the provided authorized schema."
                 continue
 
             # Guard row-scope: enforced on the validated AST, never in prompts alone.

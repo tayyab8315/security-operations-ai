@@ -115,7 +115,15 @@ class Catalog:
                     pk for pk in info.primary_key
                     if pk in {c.name for c in self.visible_columns(role, name)}
                 ],
-                "foreign_keys": info.foreign_keys,
+                "foreign_keys": [
+                    fk for fk in info.foreign_keys
+                    if fk["referenced_table"] in tables
+                    and self.role_can_access_table(role, fk["referenced_table"])
+                    and fk["column"] in {c.name for c in self.visible_columns(role, name)}
+                    and fk["referenced_column"] in {
+                        c.name for c in self.visible_columns(role, fk["referenced_table"])
+                    }
+                ],
                 "row_count": info.row_count,
             }
         return view
