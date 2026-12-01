@@ -1,0 +1,202 @@
+"""LLM gateway provider selection + failover (mocked HTTP, NO live calls).
+
+Covers: Gemini as primary (URL / Authorization / model / max_tokens floor),
+429 -> failover to OpenRouter, timeout -> failover, 401 -> NO failover,
+OpenRouter-primary behaviour unchanged, and the `provider` annotation in
+the returned body/usage. HTTP is faked by monkeypatching httpx.Client.
+"""
+from __future__ import annotations
+
+import httpx
+import pytest
+
+from app.core.config import Settings
+from app.core.errors import AppError, NotConfiguredError
+from app.llm import gateway as gateway_module
+from app.llm.gateway import OpenRouterGateway
+
+OK_BODY = {
+    "choices": [{"message": {"role": "assistant", "content": "ok"}}],
+    "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+}
+
+
+class FakeResponse:
+    def __init__(self, status_code: int, body: dict | None = None) -> None:
+        self.status_code = status_code
+        self._body = body or {}
+
+    def json(self) -> dict:
+        return dict(self._body)
+
+
+class FakeClient:
+    """Scripted stand-in for httpx.Client (class-level script + call log)."""
+
+    script: list = []
+    calls: list = []
+
+    def __init__(self, *args, **kwargs) -> None:
+        pass
+
+    def __enter__(self) -> "FakeClient":
+        return self
+
+    def __exit__(self, *exc) -> bool:
+        return False
+
+    def post(self, url, json=None, headers=None):
+        FakeClient.calls.append({"url": url, "json": json, "headers": headers})
+        item = FakeClient.script.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+@pytest.fixture()
+def fake_http(monkeypatch):
+    FakeClient.script = []
+    FakeClient.calls = []
+    monkeypatch.setattr(httpx, "Client", FakeClient)
+    monkeypatch.setattr(gateway_module.time, "sleep", lambda _s: None)
+    return FakeClient
+
+
+def _settings(**overrides) -> Settings:
+    base = dict(
+        openrouter_api_key="or-test-key",
+        gemini_api_key="gm-test-key",
+        openrouter_max_retries=0,
+        gemini_max_retries=0,
+    )
+    base.update(overrides)
+    return Settings(**base)
+
+
+def test_gemini_primary_success_path(fake_http):
+    fake_http.script = [FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(
+        _settings(llm_primary_provider="gemini", gemini_model_sql="gemini-sql-x")
+    )
+    body = gateway.chat(task="sql", messages=[{"role": "user", "content": "hi"}])
+
+    assert len(fake_http.calls) == 1
+    call = fake_http.calls[0]
+    assert call["url"] == (
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    )
+    assert call["headers"]["Authorization"] == "Bearer gm-test-key"
+    # Per-task override GEMINI_MODEL_SQL wins over GEMINI_MODEL.
+    assert call["json"]["model"] == "gemini-sql-x"
+    # Thinking-token floor: budget must be >= 1024 so visible output survives.
+    assert call["json"]["max_tokens"] >= 1024
+    # No OpenRouter-specific routing field leaks into Gemini requests.
+    assert "provider" not in call["json"]
+    assert body["provider"] == "gemini"
+    assert body["usage"]["provider"] == "gemini"
+    assert body["choices"][0]["message"]["content"] == "ok"
+
+
+def test_gemini_default_model_and_max_tokens_floor(fake_http):
+    fake_http.script = [FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(llm_primary_provider="gemini"))
+    gateway.chat(task="response", messages=[{"role": "user", "content": "hi"}])
+    call = fake_http.calls[0]
+    assert call["json"]["model"] == "gemini-2.5-flash"
+    assert call["json"]["max_tokens"] == 2048
+
+
+def test_gemini_429_fails_over_to_openrouter(fake_http):
+    fake_http.script = [FakeResponse(429), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(llm_primary_provider="gemini"))
+    body = gateway.chat(task="routing", messages=[{"role": "user", "content": "hi"}])
+
+    assert len(fake_http.calls) == 2
+    assert "generativelanguage.googleapis.com" in fake_http.calls[0]["url"]
+    second = fake_http.calls[1]
+    assert second["url"] == "https://openrouter.ai/api/v1/chat/completions"
+    assert second["headers"]["Authorization"] == "Bearer or-test-key"
+    # OpenRouter request keeps its provider allowlist routing field.
+    assert second["json"]["provider"] == {
+        "only": gateway.settings.allowed_providers
+    }
+    assert body["provider"] == "openrouter"
+    assert body["usage"]["provider"] == "openrouter"
+
+
+def test_gemini_timeout_fails_over_to_openrouter(fake_http):
+    fake_http.script = [httpx.ConnectTimeout("boom"), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(llm_primary_provider="gemini"))
+    body = gateway.chat(task="rag", messages=[{"role": "user", "content": "hi"}])
+    assert len(fake_http.calls) == 2
+    assert body["provider"] == "openrouter"
+
+
+def test_gemini_401_no_failover_error_surfaces(fake_http):
+    fake_http.script = [FakeResponse(401), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(llm_primary_provider="gemini"))
+    with pytest.raises(AppError):
+        gateway.chat(task="routing", messages=[{"role": "user", "content": "hi"}])
+    # Exactly ONE call: auth errors are never retried on the other provider.
+    assert len(fake_http.calls) == 1
+
+
+def test_gemini_400_no_failover(fake_http):
+    fake_http.script = [FakeResponse(400), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(llm_primary_provider="gemini"))
+    with pytest.raises(AppError):
+        gateway.chat(task="routing", messages=[{"role": "user", "content": "hi"}])
+    assert len(fake_http.calls) == 1
+
+
+def test_openrouter_primary_unchanged(fake_http):
+    # LLM_PRIMARY_PROVIDER unset -> OpenRouter first, exactly as before:
+    # no max_tokens injected, allowlist present, Gemini never called.
+    fake_http.script = [FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings())
+    body = gateway.chat(task="routing", messages=[{"role": "user", "content": "hi"}])
+
+    assert len(fake_http.calls) == 1
+    call = fake_http.calls[0]
+    assert call["url"] == "https://openrouter.ai/api/v1/chat/completions"
+    assert call["headers"]["Authorization"] == "Bearer or-test-key"
+    assert "max_tokens" not in call["json"]
+    assert body["provider"] == "openrouter"
+
+
+def test_openrouter_429_fails_over_to_gemini(fake_http):
+    fake_http.script = [FakeResponse(429), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings())
+    body = gateway.chat(task="routing", messages=[{"role": "user", "content": "hi"}])
+    assert len(fake_http.calls) == 2
+    assert "generativelanguage.googleapis.com" in fake_http.calls[1]["url"]
+    assert body["provider"] == "gemini"
+    assert body["usage"]["provider"] == "gemini"
+
+
+def test_no_provider_configured(fake_http):
+    gateway = OpenRouterGateway(
+        _settings(openrouter_api_key="", gemini_api_key="")
+    )
+    status = gateway.config_check()
+    assert status.configured is False
+    with pytest.raises(NotConfiguredError):
+        gateway.chat(task="routing", messages=[{"role": "user", "content": "hi"}])
+    assert fake_http.calls == []
+
+
+def test_config_check_reports_gemini_primary(fake_http):
+    gateway = OpenRouterGateway(_settings(llm_primary_provider="gemini"))
+    status = gateway.config_check()
+    assert status.configured is True
+    assert status.primary_provider == "gemini"
+    assert status.provider_configured == {"openrouter": True, "gemini": True}
+    assert status.models["sql"] == "gemini-2.5-flash"
+
+
+def test_gemini_model_for_fallback_and_override():
+    s = _settings(gemini_model="base-model", gemini_model_rag="rag-model")
+    assert s.gemini_model_for("rag") == "rag-model"
+    assert s.gemini_model_for("sql") == "base-model"
+    with pytest.raises(ValueError):
+        s.gemini_model_for("nonexistent-task")

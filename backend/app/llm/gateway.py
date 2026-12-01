@@ -1,19 +1,39 @@
-"""OpenRouter gateway (spec §10).
+"""LLM gateway (spec §10) — multi-provider, configuration-driven.
 
-Centralized, configuration-driven access to OpenRouter:
-- one configurable model per task (routing/planning/sql/rag/verification/response)
-- provider allowlist enforced on every request
-- timeouts + bounded retries with backoff
-- structured-output helper (JSON response format)
-- NO fake completions: when OPENROUTER_API_KEY is absent, every call raises
-  NotConfiguredError and config_check() reports the gap without any
-  network traffic.
+Providers (both expose an OpenAI-compatible chat-completions API, so one
+shared call path serves both):
+
+- **OpenRouter** (original provider): per-task models via
+  OPENROUTER_MODEL_<TASK>, provider allowlist enforced on every request.
+- **Google Gemini**: via https://generativelanguage.googleapis.com/v1beta/openai
+  with per-task models via GEMINI_MODEL_<TASK> (falling back to GEMINI_MODEL).
+
+Provider selection & failover:
+
+- LLM_PRIMARY_PROVIDER (``openrouter`` | ``gemini``, default ``openrouter``)
+  picks the provider tried first.
+- On a TRANSIENT failure of the primary (HTTP 429, HTTP 5xx, or a
+  transport error/timeout) after its bounded retries, the SAME request is
+  retried once on the other provider — but only when that provider's key
+  is configured.
+- HTTP 400/401/403 (and other non-transient 4xx) are configuration/auth
+  errors: they surface immediately, with NO retry and NO failover.
+- The decoded response body is annotated with the provider that served
+  the call: ``body["provider"]`` and ``body["usage"]["provider"]``.
+- NO fake completions: when no provider key is configured, every call
+  raises NotConfiguredError and config_check() reports the gap without
+  any network traffic.
+
+Gemini thinking-token note: gemini-2.5-flash spends output tokens on
+internal thinking, so Gemini requests always carry a max_tokens budget of
+at least Settings.gemini_max_tokens (default 2048) to avoid empty visible
+output; see docs/gemini_provider.md.
 """
 from __future__ import annotations
 
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import httpx
 
@@ -24,6 +44,11 @@ from app.core.logging import get_logger
 log = get_logger("llm.gateway")
 
 TASKS = ("routing", "planning", "sql", "rag", "verification", "response")
+PROVIDERS = ("openrouter", "gemini")
+
+
+class _TransientError(AppError):
+    """Retryable provider failure (HTTP 429 / 5xx / transport / timeout)."""
 
 
 @dataclass
@@ -32,28 +57,77 @@ class GatewayStatus:
     reason: str
     models: dict[str, str]
     allowed_providers: list[str]
+    primary_provider: str = "openrouter"
+    provider_configured: dict[str, bool] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class _ProviderEndpoint:
+    name: str
+    base_url: str
+    api_key: str
+    timeout_seconds: float
+    max_retries: int
 
 
 class OpenRouterGateway:
+    """Historical class name kept for callers; now serves both providers."""
+
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
 
     # -- configuration ---------------------------------------------------
+    def _endpoint(self, provider: str) -> _ProviderEndpoint:
+        s = self.settings
+        if provider == "gemini":
+            return _ProviderEndpoint(
+                name="gemini",
+                base_url=s.gemini_base_url,
+                api_key=s.gemini_api_key,
+                timeout_seconds=s.gemini_timeout_seconds,
+                max_retries=s.gemini_max_retries,
+            )
+        return _ProviderEndpoint(
+            name="openrouter",
+            base_url=s.openrouter_base_url,
+            api_key=s.openrouter_api_key,
+            timeout_seconds=s.openrouter_timeout_seconds,
+            max_retries=s.openrouter_max_retries,
+        )
+
+    def _providers_in_order(self) -> list[str]:
+        """Configured providers, primary first (failover order)."""
+        primary = self.settings.primary_provider
+        ordered = [primary] + [p for p in PROVIDERS if p != primary]
+        return [p for p in ordered if self.settings.provider_configured(p)]
+
     def config_check(self) -> GatewayStatus:
-        """Report gateway readiness. Makes NO network call when unconfigured."""
-        models = {task: self.settings.model_for(task) for task in TASKS}
-        if not self.settings.openrouter_api_key:
+        """Report gateway readiness. Makes NO network call."""
+        configured_map = {p: self.settings.provider_configured(p) for p in PROVIDERS}
+        primary = self.settings.primary_provider
+        in_order = self._providers_in_order()
+        if not in_order:
             return GatewayStatus(
                 configured=False,
-                reason="OPENROUTER_API_KEY is not set",
-                models=models,
+                reason="No LLM provider configured: OPENROUTER_API_KEY and GEMINI_API_KEY are not set",
+                models={task: self.settings.model_for_provider(primary, task) for task in TASKS},
                 allowed_providers=self.settings.allowed_providers,
+                primary_provider=primary,
+                provider_configured=configured_map,
             )
+        serving = in_order[0]
+        models = {task: self.settings.model_for_provider(serving, task) for task in TASKS}
+        if serving == primary:
+            reason = f"API key present ({primary})"
+        else:
+            reason = f"Primary provider {primary} not configured; serving via {serving}"
         return GatewayStatus(
             configured=True,
-            reason="API key present",
+            reason=reason,
             models=models,
             allowed_providers=self.settings.allowed_providers,
+            primary_provider=primary,
+            provider_configured=configured_map,
         )
 
     def ping(self) -> GatewayStatus:
@@ -61,40 +135,16 @@ class OpenRouterGateway:
         return self.config_check()
 
     # -- calls -------------------------------------------------------------
-    def _require_configured(self) -> None:
-        if not self.settings.openrouter_api_key:
+    def _require_configured(self) -> list[str]:
+        in_order = self._providers_in_order()
+        if not in_order:
             raise NotConfiguredError(
-                "OpenRouter gateway is not configured: OPENROUTER_API_KEY is missing"
+                "LLM gateway is not configured: OPENROUTER_API_KEY and GEMINI_API_KEY are missing"
             )
+        return in_order
 
-    def chat(
-        self,
-        *,
-        task: str,
-        messages: list[dict],
-        structured: bool = False,
-        temperature: float = 0.0,
-    ) -> dict:
-        """One chat completion via OpenRouter. Returns the decoded JSON body.
-
-        Raises NotConfiguredError when no key is configured, AppError on
-        provider/HTTP failure after bounded retries.
-        """
-        self._require_configured()
-        model = self.settings.model_for(task)
-        payload: dict = {
-            "model": model,
-            "messages": messages,
-            "temperature": temperature,
-            "provider": {"only": self.settings.allowed_providers},
-        }
-        if structured:
-            payload["response_format"] = {"type": "json_object"}
-        headers = {
-            "Authorization": f"Bearer {self.settings.openrouter_api_key}",
-            "Content-Type": "application/json",
-        }
-        url = f"{self.settings.openrouter_base_url.rstrip('/')}/chat/completions"
+    @staticmethod
+    def _sanitize_no_proxy() -> None:
         # Environment note: this VM reaches the internet only through the
         # egress proxy in HTTPS_PROXY, and its NO_PROXY value contains
         # bracketed IPv6 entries (e.g. "[::1]") that httpx cannot parse —
@@ -104,27 +154,154 @@ class OpenRouterGateway:
             value = os.environ.get(var, "")
             if "[" in value:
                 os.environ[var] = "localhost,127.0.0.1"
+
+    def _build_payload(
+        self,
+        provider: str,
+        *,
+        task: str,
+        messages: list[dict],
+        structured: bool,
+        temperature: float,
+        max_tokens: int | None,
+    ) -> dict:
+        payload: dict = {
+            "model": self.settings.model_for_provider(provider, task),
+            "messages": messages,
+            "temperature": temperature,
+        }
+        if provider == "openrouter":
+            # OpenRouter-specific provider routing allowlist.
+            payload["provider"] = {"only": self.settings.allowed_providers}
+            if max_tokens is not None:
+                payload["max_tokens"] = max_tokens
+        else:  # gemini
+            # gemini-2.5-flash burns output tokens on internal thinking;
+            # enforce the configured floor so visible output is not empty.
+            payload["max_tokens"] = max(
+                max_tokens or 0, self.settings.gemini_max_tokens
+            )
+        if structured:
+            payload["response_format"] = {"type": "json_object"}
+        return payload
+
+    def _call_provider(
+        self,
+        provider: str,
+        *,
+        task: str,
+        messages: list[dict],
+        structured: bool,
+        temperature: float,
+        max_tokens: int | None,
+    ) -> dict:
+        """One provider's bounded-retry call sequence (shared call path).
+
+        Raises _TransientError after retries on 429/5xx/transport errors,
+        AppError immediately on non-transient HTTP errors (400/401/403...).
+        """
+        endpoint = self._endpoint(provider)
+        payload = self._build_payload(
+            provider,
+            task=task,
+            messages=messages,
+            structured=structured,
+            temperature=temperature,
+            max_tokens=max_tokens,
+        )
+        headers = {
+            "Authorization": f"Bearer {endpoint.api_key}",
+            "Content-Type": "application/json",
+        }
+        url = f"{endpoint.base_url.rstrip('/')}/chat/completions"
+        self._sanitize_no_proxy()
         last_exc: Exception | None = None
-        for attempt in range(self.settings.openrouter_max_retries + 1):
+        for attempt in range(endpoint.max_retries + 1):
             try:
-                with httpx.Client(timeout=self.settings.openrouter_timeout_seconds) as client:
+                with httpx.Client(timeout=endpoint.timeout_seconds) as client:
                     resp = client.post(url, json=payload, headers=headers)
                 if resp.status_code == 429 or resp.status_code >= 500:
-                    raise AppError(f"OpenRouter transient error: HTTP {resp.status_code}")
+                    raise _TransientError(
+                        f"{provider} transient error: HTTP {resp.status_code}"
+                    )
                 if resp.status_code >= 400:
-                    raise AppError(f"OpenRouter error: HTTP {resp.status_code}")
-                return resp.json()
-            except AppError as exc:
+                    # Config/auth errors must surface: no retry, no failover.
+                    raise AppError(f"{provider} error: HTTP {resp.status_code}")
+                body = resp.json()
+                body["provider"] = provider
+                usage = body.get("usage")
+                if not isinstance(usage, dict):
+                    usage = {}
+                    body["usage"] = usage
+                usage["provider"] = provider
+                return body
+            except _TransientError as exc:
                 last_exc = exc
-                if attempt < self.settings.openrouter_max_retries:
+                if attempt < endpoint.max_retries:
                     time.sleep(2**attempt)
             except httpx.HTTPError as exc:
-                last_exc = AppError(f"OpenRouter transport error: {type(exc).__name__}")
-                if attempt < self.settings.openrouter_max_retries:
+                last_exc = _TransientError(
+                    f"{provider} transport error: {type(exc).__name__}"
+                )
+                if attempt < endpoint.max_retries:
                     time.sleep(2**attempt)
         assert last_exc is not None
         raise last_exc
 
+    def chat(
+        self,
+        *,
+        task: str,
+        messages: list[dict],
+        structured: bool = False,
+        temperature: float = 0.0,
+        max_tokens: int | None = None,
+    ) -> dict:
+        """One chat completion. Returns the decoded JSON body, annotated
+        with the serving provider (``body["provider"]``).
+
+        Tries the primary provider first; on transient failure fails over
+        ONCE to the other provider when it is configured. Raises
+        NotConfiguredError when no provider key is configured, AppError on
+        provider/HTTP failure.
+        """
+        in_order = self._require_configured()
+        last_transient: Exception | None = None
+        for idx, provider in enumerate(in_order):
+            try:
+                body = self._call_provider(
+                    provider,
+                    task=task,
+                    messages=messages,
+                    structured=structured,
+                    temperature=temperature,
+                    max_tokens=max_tokens,
+                )
+                if idx > 0:
+                    log.warning(
+                        "llm failover: served by %s after %s failed",
+                        provider,
+                        in_order[0],
+                    )
+                return body
+            except _TransientError as exc:
+                last_transient = exc
+                if idx + 1 < len(in_order):
+                    log.warning(
+                        "llm failover: %s unavailable (%s); trying %s",
+                        provider,
+                        exc,
+                        in_order[idx + 1],
+                    )
+                    continue
+                raise
+        assert last_transient is not None
+        raise last_transient
+
     def chat_structured(self, *, task: str, messages: list[dict]) -> dict:
         """Chat with JSON structured output enforced at the API level."""
         return self.chat(task=task, messages=messages, structured=True)
+
+
+# Descriptive alias: the gateway is no longer OpenRouter-only.
+LLMGateway = OpenRouterGateway

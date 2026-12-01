@@ -33,6 +33,18 @@ the owner's supplied files, outside this repository).
 - Phase 7 — Testing & optimization: not started.
 - Phase 8 — Production delivery: not started.
 
+## LLM providers
+
+The LLM gateway (`backend/app/llm/gateway.py`) supports two
+OpenAI-compatible providers: **OpenRouter** (default) and **Google
+Gemini**. `LLM_PRIMARY_PROVIDER` in `.env` selects which is tried first;
+on transient errors (HTTP 429 / 5xx / timeout) a request fails over once
+to the other provider when its key is configured, while 400/401/403
+surface immediately. To activate Gemini once `GEMINI_API_KEY` has been
+placed in `.env`, set `LLM_PRIMARY_PROVIDER=gemini` and restart the
+backend — no code change. Full design, configuration table and failover
+rules: [`docs/gemini_provider.md`](docs/gemini_provider.md).
+
 ## Phase 1 documents
 
 | Document | Contents |

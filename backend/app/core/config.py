@@ -57,6 +57,36 @@ class Settings(BaseSettings):
     openrouter_timeout_seconds: float = 60.0
     openrouter_max_retries: int = 2
 
+    # --- LLM provider selection (Phase 6 follow-up: Gemini support) ---
+    # LLM_PRIMARY_PROVIDER picks which provider the gateway tries first
+    # ("openrouter" | "gemini"). Default stays "openrouter" so existing
+    # deployments see no behaviour change. The gateway fails over ONCE to
+    # the other provider on transient errors (HTTP 429 / 5xx / timeout)
+    # when that provider's key is configured; see app/llm/gateway.py.
+    llm_primary_provider: str = "openrouter"
+
+    # Google Gemini via its OpenAI-compatible endpoint. The key is read
+    # ONLY from the environment / .env (GEMINI_API_KEY) — it is never
+    # stored in code or in this repo.
+    gemini_api_key: str = ""
+    gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
+    gemini_model: str = "gemini-2.5-flash"
+    # Per-task overrides; empty string means "use gemini_model".
+    gemini_model_routing: str = ""
+    gemini_model_planning: str = ""
+    gemini_model_sql: str = ""
+    gemini_model_rag: str = ""
+    gemini_model_verification: str = ""
+    gemini_model_response: str = ""
+    gemini_timeout_seconds: float = 60.0
+    gemini_max_retries: int = 2
+    # gemini-2.5-flash spends output tokens on internal "thinking" before
+    # any visible text; a small max_tokens can therefore return EMPTY
+    # visible output. Gemini calls always carry at least this budget
+    # (floor: 2048, comfortably >= the 1024 minimum) unless the caller
+    # explicitly requests more. See docs/gemini_provider.md.
+    gemini_max_tokens: int = 2048
+
     schema_catalog_path: str = "docs/schema_catalog.json"
 
     # --- Phase 4: document RAG + spreadsheet analysis ---
@@ -111,6 +141,39 @@ class Settings(BaseSettings):
         if task not in mapping:
             raise ValueError(f"Unknown LLM task: {task!r}")
         return mapping[task]
+
+    def gemini_model_for(self, task: str) -> str:
+        """Per-task Gemini model; GEMINI_MODEL_<TASK> overrides GEMINI_MODEL."""
+        mapping = {
+            "routing": self.gemini_model_routing,
+            "planning": self.gemini_model_planning,
+            "sql": self.gemini_model_sql,
+            "rag": self.gemini_model_rag,
+            "verification": self.gemini_model_verification,
+            "response": self.gemini_model_response,
+        }
+        if task not in mapping:
+            raise ValueError(f"Unknown LLM task: {task!r}")
+        return mapping[task] or self.gemini_model
+
+    def model_for_provider(self, provider: str, task: str) -> str:
+        if provider == "gemini":
+            return self.gemini_model_for(task)
+        if provider == "openrouter":
+            return self.model_for(task)
+        raise ValueError(f"Unknown LLM provider: {provider!r}")
+
+    @property
+    def primary_provider(self) -> str:
+        """Normalised LLM_PRIMARY_PROVIDER ('openrouter' unless set to gemini)."""
+        return "gemini" if self.llm_primary_provider.strip().lower() == "gemini" else "openrouter"
+
+    def provider_configured(self, provider: str) -> bool:
+        if provider == "gemini":
+            return bool(self.gemini_api_key)
+        if provider == "openrouter":
+            return bool(self.openrouter_api_key)
+        raise ValueError(f"Unknown LLM provider: {provider!r}")
 
 
 @lru_cache
