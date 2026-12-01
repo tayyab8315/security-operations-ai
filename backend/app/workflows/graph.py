@@ -288,6 +288,10 @@ class ChatWorkflow:
             "verification": outcome.verification,
             "error": outcome.error,
             "sql_hash": outcome.sql_hash,
+            # Expose only successfully executed and verified SQL to admins.
+            "sql": outcome.sql if (state["role"] == Role.admin.value
+                                   and outcome.status == "ok"
+                                   and outcome.verification.get("verified") is True) else None,
             "usage": outcome.usage,
         }
 
@@ -593,7 +597,8 @@ class ChatWorkflow:
         result = self.graph().invoke(
             initial, {"configurable": {"thread_id": thread_id_for(conversation_id)}}
         )
-        db_usage = ((result.get("db_result") or {}).get("usage") or {})
+        db_result = result.get("db_result") or {}
+        db_usage = db_result.get("usage") or {}
         return {
             "conversation_id": conversation_id,
             "answer": result.get("final_answer") or "",
@@ -602,6 +607,11 @@ class ChatWorkflow:
             "resolved_question": result.get("resolved_question"),
             "citations": result.get("citations") or [],
             "data": result.get("data") or [],
+            "sql": (db_result.get("sql") if role == Role.admin.value
+                    and result.get("route") in ("database", "hybrid")
+                    and db_result.get("status") == "ok"
+                    and (db_result.get("verification") or {}).get("verified") is True
+                    else None),
             "verification": result.get("verification") or {},
             "usage": {
                 "workflow_llm_calls": self._llm_calls,

@@ -15,6 +15,29 @@ interface ThreadMessage {
   route?: string | null
   citations?: Citation[]
   data?: DataRow[]
+  sql?: string | null
+}
+
+function GeneratedSQL({ sql }: { sql: string }) {
+  const [copyStatus, setCopyStatus] = useState('')
+  async function copySQL() {
+    try {
+      await navigator.clipboard.writeText(sql)
+      setCopyStatus('Copied!')
+    } catch {
+      setCopyStatus('Copy unavailable. Select the query to copy it manually.')
+    }
+  }
+  return (
+    <details className="generated-sql">
+      <summary>Generated SQL <span className="muted small">MariaDB</span></summary>
+      <div className="sql-toolbar">
+        <span className="muted small" role="status">{copyStatus}</span>
+        <button type="button" onClick={copySQL}>Copy SQL</button>
+      </div>
+      <pre dir="ltr" tabIndex={0} aria-label="Generated SQL query"><code>{sql}</code></pre>
+    </details>
+  )
 }
 
 function Citations({ citations }: { citations: Citation[] }) {
@@ -65,6 +88,7 @@ export default function Chat() {
           role: m.role,
           text: m.text,
           route: m.route,
+          sql: m.sql,
         })),
       )
     } catch (err) {
@@ -95,6 +119,7 @@ export default function Chat() {
           route: resp.route,
           citations: resp.citations,
           data: resp.data,
+          sql: resp.sql,
         },
       ])
       setError(null)
@@ -172,6 +197,7 @@ export default function Chat() {
                 {m.text}
                 {m.data && m.data.length > 0 && <DataTable rows={m.data} />}
                 {m.citations && <Citations citations={m.citations} />}
+                {m.role === 'assistant' && m.sql && <GeneratedSQL sql={m.sql} />}
               </div>
             </div>
           ))}

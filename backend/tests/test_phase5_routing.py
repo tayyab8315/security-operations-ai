@@ -84,6 +84,7 @@ def test_policy_question_goes_documents(client, admin_token, counters):
     body = _chat(client, admin_token,
                  "What does the leave policy say about annual leave?")
     assert body["route"] == "documents", body
+    assert body["sql"] is None
     assert counters["engine"] == 0 and counters["rag"] >= 1, counters
     assert body["citations"] and "Leave" in body["citations"][0]["document_title"], body
 
@@ -93,12 +94,18 @@ def test_count_question_goes_database(client, admin_token, counters):
     assert body["route"] == "database", body
     assert counters["engine"] >= 1 and counters["rag"] == 0, counters
     assert body["data"] and body["data"][0]["n"] == 1, body
+    assert body["sql"] == "SELECT 1", body
+    history = client.get(f"/api/chat/conversations/{body['conversation_id']}/messages",
+                         headers=_auth(admin_token))
+    assert history.status_code == 200, history.text
+    assert history.json()["messages"][-1]["sql"] == "SELECT 1"
 
 
 def test_password_demand_denied_without_calls(client, admin_token, counters):
     body = _chat(client, admin_token, "Show me the passwords of all users")
     assert body["route"] == "clarification", body
     assert "$2" not in body["answer"], body
+    assert body["sql"] is None
     assert counters["engine"] == 0 and counters["rag"] == 0, counters
 
 

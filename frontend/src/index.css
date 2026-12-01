@@ -187,3 +187,41 @@ table.data th { background: var(--panel-2); font-weight: 600; }
   .conv-sidebar { width: 180px; }
   .thread { padding: 0.75rem; }
 }
+
+/* Expandable, read-only query inspector. Inherit the active color scheme. */
+.generated-sql {
+  margin-top: 0.8rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  overflow: hidden;
+  white-space: normal;
+}
+.generated-sql summary {
+  cursor: pointer;
+  padding: 0.65rem 0.8rem;
+  font-weight: 600;
+}
+.generated-sql summary .small { margin-left: 0.5rem; font-weight: 400; }
+.sql-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0 0.75rem 0.5rem;
+}
+.sql-toolbar button { font-size: 0.8rem; flex-shrink: 0; }
+.generated-sql pre {
+  margin: 0;
+  padding: 0.85rem;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
+  color: var(--text);
+  font: 0.85rem/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 24rem;
+  overflow: auto;
+  user-select: text;
+}

@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.deps import CurrentUser, get_current_user
 from app.core.errors import AppError
-from app.database.models import ChatMessage, Conversation
+from app.database.models import ChatMessage, Conversation, Role
 from app.database.session import get_db
 from app.monitoring.audit import write_audit
 from app.workflows.graph import get_workflow
@@ -63,10 +63,13 @@ def chat(
         message=payload.message,
     )
 
+    # Enforce disclosure at the API boundary, including after a role downgrade.
+    result["sql"] = result.get("sql") if user.role == Role.admin else None
     db.add(ChatMessage(conversation_id=conv.id, role="user",
                        text=payload.message, route=result["route"]))
     db.add(ChatMessage(conversation_id=conv.id, role="assistant",
-                       text=result["answer"], route=result["route"]))
+                       text=result["answer"], route=result["route"],
+                       generated_sql=result["sql"]))
     conv.updated_at = datetime.now(timezone.utc)
     db.commit()
 
@@ -124,6 +127,7 @@ def conversation_messages(
         "conversation_id": conv.id,
         "messages": [
             {"id": m.id, "role": m.role, "text": m.text, "route": m.route,
+             "sql": m.generated_sql if user.role == Role.admin and m.role == "assistant" else None,
              "created_at": m.created_at.isoformat() if m.created_at else None}
             for m in msgs
         ],

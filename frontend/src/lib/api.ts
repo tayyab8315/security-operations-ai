@@ -24,6 +24,7 @@ export interface ChatResponse {
   resolved_question: string | null
   citations: Citation[]
   data: DataRow[]
+  sql?: string | null
   verification: Record<string, unknown>
   usage: { workflow_llm_calls: number; engine_llm_calls: number }
 }
@@ -41,6 +42,7 @@ export interface ChatMessage {
   role: 'user' | 'assistant'
   text: string
   route: string | null
+  sql?: string | null
   created_at: string | null
 }
 
