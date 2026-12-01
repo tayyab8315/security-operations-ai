@@ -32,6 +32,7 @@ from app.rag import service as rag_service
 from app.text_to_sql.engine import TextToSQLEngine
 from app.workflows import language as lang
 from app.workflows.agent_tools import run_hybrid_tools, check_draft
+from app.workflows.context import normalize_question, remember_question, context_for_rewrite
 from app.workflows.memory import get_checkpointer, thread_id_for
 
 log = get_logger("workflows.graph")
@@ -57,6 +58,9 @@ class ChatState(TypedDict, total=False):
     doc_result: dict
     history: list[dict]
     context_summary: str
+    question_memory: list[dict]
+    normalized_question: str
+    response_language: str
     verification: dict
     retry_count: int
     tool_trace: list[dict]
@@ -161,12 +165,15 @@ class ChatWorkflow:
         raw = state["raw_question"].strip()
         language = lang.detect_language(raw)
         history = state.get("history") or []
+        memory = state.get("question_memory") or []
         follow = lang.is_followup(raw) and bool(history)
         resolved = raw
         if lang.is_followup(raw) and not history:
             # Referential question with no context: cannot resolve.
             return {
                 "detected_language": language, "is_follow_up": True,
+                "normalized_question": raw, "response_language": language,
+                "tool_trace": [], "sub_db_question": "", "sub_doc_question": "", "doc_query": "",
                 "resolved_question": raw, "route": "clarification",
                 "db_result": {}, "doc_result": {}, "final_answer": "",
                 "citations": [], "data": [], "retry_count": 0,
@@ -178,9 +185,7 @@ class ChatWorkflow:
                 resolved = rewritten
             else:
                 try:
-                    hist_text = "\n".join(
-                        f"{m['role']}: {m['text']}" for m in history[-6:]
-                    )
+                    hist_text = context_for_rewrite(memory, history)
                     out = self._llm_text(
                         task="routing",
                         system=("Rewrite the user's follow-up message into ONE "
@@ -193,7 +198,12 @@ class ChatWorkflow:
                         resolved = out.strip().strip('"')
                 except AppError:
                     resolved = raw
+        normalized, response_language = normalize_question(
+            raw=raw, resolved=resolved, detected=language,
+            call=lambda system, user: self._llm_text(task="routing", system=system, user=user),
+        )
         return {
+            "normalized_question": normalized, "response_language": response_language,
             "detected_language": language, "is_follow_up": follow,
             "resolved_question": resolved,
             "db_result": {}, "doc_result": {}, "final_answer": "",
@@ -209,7 +219,7 @@ class ChatWorkflow:
     def node_supervisor(self, state: ChatState) -> dict:
         if state.get("route") == "clarification":
             return {"final_answer": _text("clarification", state["detected_language"])}
-        resolved = state["resolved_question"]
+        resolved = state.get("normalized_question") or state["resolved_question"]
         low = " " + resolved.lower() + " "
         language = state["detected_language"]
 
@@ -295,6 +305,8 @@ class ChatWorkflow:
         """Retrieval query: for Urdu/Roman-Urdu, an English expansion —
         this is the fix for the Phase 4 transliteration miss."""
         language = state["detected_language"]
+        if state.get("normalized_question") and question == state["normalized_question"]:
+            return question
         if language == "english":
             return question
         if language == "roman_urdu":
@@ -330,10 +342,10 @@ class ChatWorkflow:
     # Nodes: branches
     # ------------------------------------------------------------------
     def node_database(self, state: ChatState) -> dict:
-        return {"db_result": self._run_database(state, state["resolved_question"])}
+        return {"db_result": self._run_database(state, state.get("normalized_question") or state["resolved_question"])}
 
     def node_document(self, state: ChatState) -> dict:
-        res = self._run_documents(state, state["resolved_question"])
+        res = self._run_documents(state, state.get("normalized_question") or state["resolved_question"])
         return {"doc_result": res, "doc_query": res.get("query_used", "")}
 
     def node_hybrid(self, state: ChatState) -> dict:
@@ -342,9 +354,9 @@ class ChatWorkflow:
             return self.gateway.chat(task="planning", messages=messages, tools=tools)
 
         db, doc, trace = run_hybrid_tools(
-            question=state["resolved_question"],
-            db_question=state.get("sub_db_question") or state["resolved_question"],
-            doc_question=state.get("sub_doc_question") or state["resolved_question"],
+            question=state.get("normalized_question") or state["resolved_question"],
+            db_question=state.get("sub_db_question") or state.get("normalized_question") or state["resolved_question"],
+            doc_question=state.get("sub_doc_question") or state.get("normalized_question") or state["resolved_question"],
             call=call,
             database=lambda q: self._run_database(state, q),
             documents=lambda q: self._run_documents(state, q),
@@ -435,7 +447,8 @@ class ChatWorkflow:
 
         lang_name = {"english": "English",
                      "roman_urdu": "Roman Urdu (Urdu written in Latin letters)",
-                     "urdu": "Urdu script"}[language]
+                     "urdu": "Urdu script"}.get(state.get("response_language") or language,
+                                                "the language of the original user message")
         system = (
             f"Write the final answer in {lang_name}. Use ONLY the verified "
             "facts provided. NEVER introduce a number that is not in the "
@@ -444,7 +457,7 @@ class ChatWorkflow:
             "clearly separated and labelled. Cite document passages with "
             "their [n] markers. Be concise and natural."
         )
-        user = f"Question: {state['resolved_question']}\n\n" + "\n\n".join(facts)
+        user = f"Question: {state['resolved_question']}\nOriginal message: {state['raw_question']}\n\n" + "\n\n".join(facts)
         allowed = set((state.get("verification") or {}).get("allowed_numbers") or [])
 
         draft: str | None = None
@@ -540,6 +553,10 @@ class ChatWorkflow:
         return {
             "history": history[-16:],
             "context_summary": "; ".join(summary_bits),
+            "question_memory": remember_question(
+                state.get("question_memory") or [], state["raw_question"],
+                state["resolved_question"], state.get("route") or "",
+            ),
         }
 
     # ------------------------------------------------------------------
@@ -598,7 +615,7 @@ class ChatWorkflow:
             "conversation_id": conversation_id,
             "answer": result.get("final_answer") or "",
             "route": result.get("route") or "clarification",
-            "language": result.get("detected_language") or "english",
+            "language": result.get("response_language") or result.get("detected_language") or "english",
             "resolved_question": result.get("resolved_question"),
             "citations": result.get("citations") or [],
             "data": result.get("data") or [],
