@@ -25,3 +25,7 @@ storage/
 # Frontend build output (Phase 6)
 frontend/node_modules/
 frontend/dist/
+
+# Codespaces private database imports and runtime files
+*.sql
+.codespaces-data/
