@@ -70,7 +70,15 @@ class Settings(BaseSettings):
     # stored in code or in this repo.
     gemini_api_key: str = ""
     gemini_base_url: str = "https://generativelanguage.googleapis.com/v1beta/openai"
-    gemini_model: str = "gemini-2.5-flash"
+    gemini_model: str = "gemini-3.1-flash-lite"
+    gemini_fallback_models: str = "gemini-3.5-flash-lite,gemini-3.5-flash,gemini-flash-lite-latest"
+    openrouter_fallback_models: str = ""
+    llm_model_cooldown_seconds: float = 60.0
+    sql_approved_queries_enabled: bool = True
+    sql_schema_drift_check: bool = False
+    sql_semantic_review_enabled: bool = False
+    sql_independent_planning_enabled: bool = False
+    sql_candidate_count: int = Field(default=1, ge=1, le=3)
     # Per-task overrides; empty string means "use gemini_model".
     gemini_model_routing: str = ""
     gemini_model_planning: str = ""

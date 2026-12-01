@@ -41,7 +41,6 @@ from app.text_to_sql.validator import validate_sql
 from app.text_to_sql.correctness import confirmed_count_errors
 
 MAX_CORRECTIONS = 2
-FALLBACK_MODEL = "google/gemma-4-31b-it:free"
 
 # Tables whose rows belong to an individual employee: a guard may only
 # ever see their own rows in these (enforced on the validated AST).
@@ -106,22 +105,12 @@ class TextToSQLEngine:
     # ------------------------------------------------------------------
     # LLM plumbing
     # ------------------------------------------------------------------
-    def _call_llm(self, messages: list[dict]) -> dict:
-        """One structured chat call; on provider failure, one attempt with
-        the fallback free model. Returns the decoded response body."""
-        try:
-            body = self.gateway.chat(task="sql", messages=messages, structured=True)
-        except AppError:
-            fallback_settings = self.settings.model_copy(
-                update={"openrouter_model_sql": FALLBACK_MODEL}
-            )
-            body = OpenRouterGateway(fallback_settings).chat(
-                task="sql", messages=messages, structured=True
-            )
-            self._model_used = FALLBACK_MODEL
-        else:
-            self._model_used = self.settings.openrouter_model_sql
+    def _call_llm(self, messages: list[dict], task: str = "sql") -> dict:
         self._llm_calls += 1
+        body = self.gateway.chat(task=task, messages=messages, structured=True)
+        provider = body.get("provider") or self.settings.primary_provider
+        if task == "sql":
+            self._model_used = body.get("model") or self.settings.model_for_provider(provider, task)
         usage = body.get("usage") or {}
         self._prompt_tokens += int(usage.get("prompt_tokens") or 0)
         self._completion_tokens += int(usage.get("completion_tokens") or 0)

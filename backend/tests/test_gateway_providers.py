@@ -68,6 +68,8 @@ def _settings(**overrides) -> Settings:
         gemini_api_key="gm-test-key",
         openrouter_max_retries=0,
         gemini_max_retries=0,
+        gemini_fallback_models='',
+        openrouter_fallback_models='',
     )
     base.update(overrides)
     return Settings(**base)
@@ -102,7 +104,7 @@ def test_gemini_default_model_and_max_tokens_floor(fake_http):
     gateway = OpenRouterGateway(_settings(llm_primary_provider="gemini"))
     gateway.chat(task="response", messages=[{"role": "user", "content": "hi"}])
     call = fake_http.calls[0]
-    assert call["json"]["model"] == "gemini-2.5-flash"
+    assert call["json"]["model"] == "gemini-3.1-flash-lite"
     assert call["json"]["max_tokens"] == 2048
 
 
@@ -200,3 +202,18 @@ def test_gemini_model_for_fallback_and_override():
     assert s.gemini_model_for("sql") == "base-model"
     with pytest.raises(ValueError):
         s.gemini_model_for("nonexistent-task")
+
+def test_model_fallback_cooldown(fake_http):
+    fake_http.script = [FakeResponse(503), FakeResponse(200, OK_BODY), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(llm_primary_provider="gemini",
+        gemini_model="model-a", gemini_fallback_models="model-b"))
+    assert gateway.chat(task="sql", messages=[])["model"] == "model-b"
+    assert gateway.chat(task="sql", messages=[])["model"] == "model-b"
+    assert [c["json"]["model"] for c in fake_http.calls] == ["model-a", "model-b", "model-b"]
+
+
+def test_model_404_fallback(fake_http):
+    fake_http.script = [FakeResponse(404), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(llm_primary_provider="gemini",
+        gemini_model="old", gemini_fallback_models="new"))
+    assert gateway.chat(task="sql", messages=[])["model"] == "new"

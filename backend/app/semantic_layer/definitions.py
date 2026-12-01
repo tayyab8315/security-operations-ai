@@ -70,7 +70,7 @@ DEFINITIONS: list[dict] = [
             "counted only when the guard is still employed (users.status = 1). "
             "An assignment held by an employee who has left (status = 0) does NOT count."
         ),
-        "sql_hint": "shift_assignments.status = 'deployed' AND users.status = 1 (join on user_id)",
+        "sql_hint": "users.role_id = 3 AND shift_assignments.status = 'deployed' AND users.status = 1 (join on user_id)",
         "provenance": CONFIRMED,
     },
     {

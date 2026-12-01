@@ -47,6 +47,10 @@ TASKS = ("routing", "planning", "sql", "rag", "verification", "response")
 PROVIDERS = ("openrouter", "gemini")
 
 
+class _ModelUnavailableError(AppError):
+    pass
+
+
 class _TransientError(AppError):
     """Retryable provider failure (HTTP 429 / 5xx / transport / timeout)."""
 
@@ -75,6 +79,7 @@ class OpenRouterGateway:
 
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
+        self._cooldowns: dict[tuple[str, str], float] = {}
 
     # -- configuration ---------------------------------------------------
     def _endpoint(self, provider: str) -> _ProviderEndpoint:
@@ -165,9 +170,10 @@ class OpenRouterGateway:
         temperature: float,
         max_tokens: int | None,
         tools: list[dict] | None = None,
+        model: str | None = None,
     ) -> dict:
         payload: dict = {
-            "model": self.settings.model_for_provider(provider, task),
+            "model": model or self.settings.model_for_provider(provider, task),
             "messages": messages,
             "temperature": temperature,
         }
@@ -201,6 +207,7 @@ class OpenRouterGateway:
         temperature: float,
         max_tokens: int | None,
         tools: list[dict] | None = None,
+        model: str | None = None,
     ) -> dict:
         """One provider's bounded-retry call sequence (shared call path).
 
@@ -216,6 +223,7 @@ class OpenRouterGateway:
             temperature=temperature,
             max_tokens=max_tokens,
             tools=tools,
+            model=model,
         )
         headers = {
             "Authorization": f"Bearer {endpoint.api_key}",
@@ -232,11 +240,14 @@ class OpenRouterGateway:
                     raise _TransientError(
                         f"{provider} transient error: HTTP {resp.status_code}"
                     )
+                if resp.status_code == 404:
+                    raise _ModelUnavailableError(f"{provider} model unavailable: HTTP 404")
                 if resp.status_code >= 400:
                     # Config/auth errors must surface: no retry, no failover.
                     raise AppError(f"{provider} error: HTTP {resp.status_code}")
                 body = resp.json()
                 body["provider"] = provider
+                body["model"] = body.get("model") or payload["model"]
                 usage = body.get("usage")
                 if not isinstance(usage, dict):
                     usage = {}
@@ -275,38 +286,29 @@ class OpenRouterGateway:
         provider/HTTP failure.
         """
         in_order = self._require_configured()
-        last_transient: Exception | None = None
-        for idx, provider in enumerate(in_order):
-            try:
-                body = self._call_provider(
-                    provider,
-                    task=task,
-                    messages=messages,
-                    structured=structured,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    tools=tools,
-                )
-                if idx > 0:
-                    log.warning(
-                        "llm failover: served by %s after %s failed",
-                        provider,
-                        in_order[0],
-                    )
-                return body
-            except _TransientError as exc:
-                last_transient = exc
-                if idx + 1 < len(in_order):
-                    log.warning(
-                        "llm failover: %s unavailable (%s); trying %s",
-                        provider,
-                        exc,
-                        in_order[idx + 1],
-                    )
+        last_failure: AppError | None = None
+        for provider in in_order:
+            primary = self.settings.model_for_provider(provider, task)
+            raw = (self.settings.gemini_fallback_models if provider == "gemini"
+                   else self.settings.openrouter_fallback_models)
+            models = list(dict.fromkeys([primary] + [m.strip() for m in raw.split(",") if m.strip()]))[:4]
+            for model in models:
+                key = (provider, model)
+                if self._cooldowns.get(key, 0) > time.monotonic():
                     continue
-                raise
-        assert last_transient is not None
-        raise last_transient
+                try:
+                    body = self._call_provider(provider, task=task, messages=messages,
+                        structured=structured, temperature=temperature, max_tokens=max_tokens,
+                        tools=tools, model=model)
+                    self._cooldowns.pop(key, None)
+                    return body
+                except (_TransientError, _ModelUnavailableError) as exc:
+                    last_failure = exc
+                    self._cooldowns[key] = time.monotonic() + max(0, self.settings.llm_model_cooldown_seconds)
+                    log.warning("LLM model unavailable: %s/%s", provider, model)
+        if last_failure is not None:
+            raise last_failure
+        raise _TransientError("All configured LLM models are temporarily in cooldown")
 
     def chat_structured(self, *, task: str, messages: list[dict]) -> dict:
         """Chat with JSON structured output enforced at the API level."""
