@@ -26,3 +26,11 @@ def test_grouped_aggregate_and_aliases():
     sql = "SELECT COUNT(*) AS n FROM users GROUP BY status"
     assert engine._verify(QueryPlan(intent="aggregate", expected_columns=["n"]), sql, result)["verified"]
     assert not engine._verify(QueryPlan(intent="aggregate", expected_columns=["other"]), sql, result)["verified"]
+
+def test_parent_measure_fanout_rejected():
+    bad = ("SELECT SUM(s.required_headcount) AS n FROM shifts s "
+           "JOIN shift_assignments sa ON s.shift_id = sa.shift_id")
+    good = ("SELECT SUM(s.required_headcount) AS n FROM shifts s "
+            "WHERE EXISTS (SELECT 1 FROM shift_assignments sa WHERE sa.shift_id = s.shift_id)")
+    assert not validate_sql(bad, Role.admin).ok
+    assert validate_sql(good, Role.admin).ok

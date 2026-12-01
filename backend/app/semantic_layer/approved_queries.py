@@ -67,3 +67,16 @@ def find_approved(question: str) -> ApprovedQuery | None:
 def as_plan(item: ApprovedQuery) -> PlanAndSQL:
     return PlanAndSQL(plan=QueryPlan(intent=item.intent, tables=list(item.tables),
                                    expected_columns=list(item.columns)), sql=item.sql)
+
+
+# Separate reference formulations for three approved metrics. These compare
+# results, not SQL strings. They are independently validated before execution.
+REFERENCE_SQL = {
+    "active_guards": "SELECT COALESCE(SUM(CASE WHEN role_id = 3 AND status = 1 THEN 1 ELSE 0 END), 0) AS active_guards FROM users",
+    "deployed_guard_count": "SELECT COUNT(*) AS deployed_guards FROM users u "
+        "WHERE u.role_id = 3 AND u.status = 1 AND EXISTS "
+        "(SELECT 1 FROM shift_assignments sa WHERE sa.user_id = u.user_id AND sa.status = 'deployed')",
+    "unassigned_shifts": "SELECT s.name AS shift_name, s.shift_code AS shift_code FROM shifts s "
+        "WHERE s.shift_id NOT IN (SELECT sa.shift_id FROM shift_assignments sa "
+        "JOIN users u ON u.user_id = sa.user_id WHERE u.role_id = 3 AND sa.shift_id IS NOT NULL)",
+}

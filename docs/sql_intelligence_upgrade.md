@@ -7,7 +7,7 @@
 - Live schema drift check compares column names, primary keys and grouped foreign keys. No automatic approval of new tables, type checking or implicit relationship inference.
 - Gemini and OpenRouter configured model fallback, per-gateway cooldown and serving model provenance. Availability is not guaranteed. Existing .env values override defaults.
 - Admin query inspector on new responses shows tables, model, attempts and verification scope. History persists SQL only.
-- Result checks cover shape, aggregation, aliases and truncation, not arbitrary ground-truth completeness. Targeted adversarial regression tests are not independent production accuracy benchmarks. A 1,000-question held-out benchmark remains outstanding.
+- Result checks cover shape, aggregation, aliases and truncation; three approved intents also compare alternate reference-query results (two separate reads; concurrent changes may trigger a safe failure). Direct parent SUM/AVG fan-out is rejected conservatively using FK uniqueness; arbitrary multihop lineage and ground-truth completeness remain unsupported. Targeted adversarial regression tests are not independent production accuracy benchmarks. A 1,000-question held-out benchmark remains outstanding.
 
 ## Configuration
 Optional additional model calls and schema gate are disabled by default to avoid extra latency and quota failures. Enable in .env when providers are stable:

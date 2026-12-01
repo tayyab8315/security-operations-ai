@@ -193,7 +193,7 @@ def test_config_check_reports_gemini_primary(fake_http):
     assert status.configured is True
     assert status.primary_provider == "gemini"
     assert status.provider_configured == {"openrouter": True, "gemini": True}
-    assert status.models["sql"] == "gemini-2.5-flash"
+    assert status.models["sql"] == "gemini-3.1-flash-lite"
 
 
 def test_gemini_model_for_fallback_and_override():

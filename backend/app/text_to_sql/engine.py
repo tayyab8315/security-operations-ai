@@ -18,6 +18,7 @@ from datetime import date
 import json
 import re
 from dataclasses import dataclass, field
+from collections import Counter
 
 import sqlglot
 from sqlglot import exp
@@ -39,7 +40,7 @@ from app.text_to_sql.linking import link_schema, tokenize
 from app.text_to_sql.plan import PlanAndSQL, QueryPlan
 from app.text_to_sql.validator import validate_sql
 from app.text_to_sql.correctness import confirmed_count_errors
-from app.semantic_layer.approved_queries import find_approved, as_plan
+from app.semantic_layer.approved_queries import find_approved, as_plan, REFERENCE_SQL
 
 MAX_CORRECTIONS = 2
 
@@ -541,6 +542,26 @@ class TextToSQLEngine:
                 "approved_query": approved.key if approved else None,
                 "result_check": "shape_and_truncation",
                 "access_and_declared_joins_checked": True})
+            if verification["verified"] and approved and approved.key in REFERENCE_SQL:
+                reference_sql = REFERENCE_SQL[approved.key]
+                reference_validation = validate_sql(reference_sql, role, self.catalog)
+                if not reference_validation.ok or not set(reference_validation.tables).issubset(view):
+                    verification["verified"] = False
+                    verification["checks"].append("Reference query did not pass authorization/SQL checks")
+                else:
+                    try:
+                        reference = execute_sql(reference_sql)
+                        expected = Counter(tuple(row[c] for c in reference.columns) for row in reference.rows)
+                        actual = Counter(tuple(row[c] for c in result.columns) for row in result.rows)
+                        if reference.truncated or reference.columns != result.columns or expected != actual:
+                            verification["verified"] = False
+                            verification["checks"].append("Independent reference result differs or is truncated")
+                        else:
+                            verification["result_check"] = "reference_result_match"
+                            verification["checks"].append("Matched alternate reference query (row multiset)")
+                    except Exception:
+                        verification["verified"] = False
+                        verification["checks"].append("Reference result check could not complete")
             if not verification["verified"]:
                 correction = _sanitize_error("; ".join(verification["checks"]))
                 outcome.verification = verification

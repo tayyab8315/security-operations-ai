@@ -64,3 +64,13 @@ def test_outer_join_preserves_parents_and_filters(conn):
 def test_extra_conditions_do_not_match_template():
     assert find_approved("How many active guards are there?") is not None
     assert find_approved("How many active guards are there in London?") is None
+
+
+
+def test_reference_queries_match_fixture(conn):
+    from collections import Counter
+    from app.semantic_layer.approved_queries import REFERENCE_SQL
+    for key, sql in REFERENCE_SQL.items():
+        validation = validate_sql(sql, Role.admin)
+        assert validation.ok, validation.errors
+        assert Counter(conn.execute(sql).fetchall()) == Counter(rows(conn, key))
