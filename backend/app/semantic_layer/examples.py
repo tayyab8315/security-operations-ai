@@ -15,7 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 _PATH = Path(__file__).with_name("verified_examples.json")
-_TOKEN = re.compile(r"[a-z0-9_]+")
+_TOKEN = re.compile(r"[^\W]+", re.UNICODE)
 
 
 def _tokens(text: str) -> set[str]:
@@ -28,11 +28,18 @@ def load_examples() -> list[dict]:
     return data.get("examples", [])
 
 
-def retrieve_examples(question: str, tables: list[str], limit: int = 3) -> list[dict]:
+def retrieve_examples(question: str, tables: list[str], limit: int = 5, *, role=None) -> list[dict]:
     q_tokens = _tokens(question)
     table_set = set(tables)
     scored: list[tuple[float, dict]] = []
     for ex in load_examples():
+        if not set(ex.get("tables", [])).issubset(table_set):
+            continue
+        if role is not None:
+            from app.text_to_sql.validator import validate_sql
+            checked = validate_sql(ex["sql"], role)
+            if not checked.ok or not set(checked.tables).issubset(table_set):
+                continue
         ex_tokens = _tokens(ex["question"])
         overlap = len(q_tokens & ex_tokens)
         table_bonus = 2.0 * len(table_set & set(ex.get("tables", [])))

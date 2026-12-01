@@ -163,6 +163,12 @@ def validate_sql(sql: str, role: Role, catalog: Catalog | None = None) -> Valida
     except Exception as exc:
         return ValidationResult(False, [f"unknown column or unresolved SQL scope: {type(exc).__name__}"], tables)
 
+    from app.text_to_sql.correctness import join_errors
+    try:
+        errors.extend(join_errors(resolved, catalog))
+    except Exception:
+        errors.append("could not verify JOIN relationships")
+
     # LIMIT guardrail
     for limit in tree.find_all(exp.Limit):
         expr = limit.expression

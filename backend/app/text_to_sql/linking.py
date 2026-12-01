@@ -19,8 +19,9 @@ from app.database.models import Role
 from app.core.config import get_settings
 from app.semantic_layer.definitions import TERM_TABLE_SYNONYMS
 
-_TOKEN = re.compile(r"[a-z0-9_]+")
-MAX_TABLES = 8
+_TOKEN = re.compile(r"[^\W]+", re.UNICODE)
+MAX_TABLES = 16
+INITIAL_TABLES = 6
 
 
 def tokenize(text: str) -> list[str]:
@@ -107,21 +108,22 @@ def _semantic_scores(question: str, catalog: Catalog, role: Role) -> dict[str, f
 
 
 def link_schema(question: str, catalog: Catalog | None = None,
-                *, role: Role | None = None) -> LinkedSchema:
+                *, role: Role | None = None, expanded_search: bool = False) -> LinkedSchema:
     catalog = catalog or load_catalog()
     scores = _score_tables(question, catalog)
     allowed = {t for t in catalog.tables if role is None or catalog.role_can_access_table(role, t)}
     lexical = sorted(((n, s) for n, s in scores.items() if n in allowed),
                      key=lambda kv: (-kv[1], kv[0]))
-    selected: list[str] = [name for name, s in lexical if s >= 3.0][:5]
+    budget = min(len(allowed), MAX_TABLES if expanded_search else INITIAL_TABLES)
+    selected: list[str] = [name for name, s in lexical if s >= 3.0][:budget]
     if role is not None and get_settings().schema_semantic_enabled:
         try:
             semantic = _semantic_scores(question, catalog, role)
             ranked = sorted(semantic.items(), key=lambda kv: (-kv[1], kv[0]))
-            for name, score in ranked[:4]:
+            for name, score in ranked[:budget]:
                 if name in allowed and score >= get_settings().schema_min_semantic_score:
                     scores[name] = scores.get(name, 0.0) + 2.0 * score
-                    if name not in selected and len(selected) < 5:
+                    if name not in selected and len(selected) < budget:
                         selected.append(name)
         except Exception:
             pass  # Preserve lexical retrieval if embeddings are unavailable.
@@ -142,7 +144,7 @@ def link_schema(question: str, catalog: Catalog | None = None,
         for nb in sorted(catalog.neighbours(name)):
             if nb in allowed and scores.get(nb, 0) >= 3.0 and nb not in expanded:
                 expanded.append(nb)
-    expanded = expanded[:MAX_TABLES]
+    # Preserve discovered bridge tables; do not truncate a valid graph path.
     edges = [
         e for e in catalog.join_edges() if e[0] in expanded and e[2] in expanded
     ]

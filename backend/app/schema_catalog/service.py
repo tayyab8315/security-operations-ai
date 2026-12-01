@@ -41,6 +41,8 @@ class TableInfo:
     primary_key: list[str] = field(default_factory=list)
     foreign_keys: list[dict] = field(default_factory=list)  # {column, referenced_table, referenced_column}
 
+    foreign_key_groups: list[list[dict]] = field(default_factory=list)
+
     def column_names(self) -> list[str]:
         return [c.name for c in self.columns]
 
@@ -126,6 +128,10 @@ class Catalog:
                 ],
                 "row_count": info.row_count,
             }
+        for name, spec in view.items():
+            info = self.table(name)
+            spec["composite_keys"] = [g for g in info.foreign_key_groups
+                if len(g) > 1 and all(fk in spec["foreign_keys"] for fk in g)] if info else []
         return view
 
     @staticmethod
@@ -135,6 +141,9 @@ class Catalog:
         for name, spec in view.items():
             cols = ", ".join(f"{c['name']} {c['type']}" for c in spec["columns"])
             lines.append(f"TABLE {name} ({cols})")
+            for group in spec.get("composite_keys", []):
+                pairs = ", ".join(f"{name}.{fk['column']} = {fk['referenced_table']}.{fk['referenced_column']}" for fk in group)
+                lines.append(f"  COMPOSITE FK (all predicates required): {pairs}")
             for fk in spec["foreign_keys"]:
                 lines.append(
                     f"  FK {name}.{fk['column']} -> {fk['referenced_table']}.{fk['referenced_column']}"
@@ -168,13 +177,10 @@ def load_catalog() -> Catalog:
             pk = pk.get("columns", [])
         info.primary_key = list(pk)
         for fk in t.get("foreign_keys", []):
-            for col in fk.get("columns", []):
-                info.foreign_keys.append(
-                    {
-                        "column": col["column"],
-                        "referenced_table": col["referenced_table"],
-                        "referenced_column": col["referenced_column"],
-                    }
-                )
+            group = [{k: col[k] for k in ("column", "referenced_table", "referenced_column")}
+                     for col in fk.get("columns", [])]
+            if group:
+                info.foreign_key_groups.append(group)
+                info.foreign_keys.extend(group)
         catalog.tables[info.name] = info
     return catalog
