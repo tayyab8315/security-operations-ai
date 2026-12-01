@@ -35,7 +35,12 @@ def _conninfo() -> str:
 
 
 def get_checkpointer():
-    """Return the shared PostgresSaver, creating pool + tables on first use."""
+    """Return the shared PostgresSaver, creating pool + tables on first use.
+
+    Normally called once at app startup (see app/main.py lifespan) so the
+    setup DDL never runs inside a chat request; the lazy call here is the
+    fallback for direct workflow use.
+    """
     global _saver, _pool
     if _saver is not None:
         return _saver

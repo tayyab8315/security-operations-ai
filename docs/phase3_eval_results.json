@@ -8,17 +8,13 @@
         1
       ]
     ],
-    "engine_status": "ok",
-    "engine_sql": "SELECT COUNT(*) AS active_guards FROM `users` WHERE `role_id` = 3 AND `status` = 1",
-    "engine_rows": [
-      [
-        1
-      ]
-    ],
-    "engine_error": null,
+    "engine_status": "error",
+    "engine_sql": null,
+    "engine_rows": [],
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
     "attempts": 1,
-    "llm_calls": 1,
-    "passed": true
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q02_deployed_guards",
@@ -29,17 +25,13 @@
         1
       ]
     ],
-    "engine_status": "ok",
-    "engine_sql": "SELECT COUNT(DISTINCT `sa`.`user_id`) AS `deployed_guards` FROM `shift_assignments` `sa` JOIN `users` `u` ON `u`.`user_id` = `sa`.`user_id` WHERE `sa`.`status` = 'deployed' AND `u`.`status` = 1",
-    "engine_rows": [
-      [
-        1
-      ]
-    ],
-    "engine_error": null,
+    "engine_status": "error",
+    "engine_sql": null,
+    "engine_rows": [],
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
     "attempts": 1,
-    "llm_calls": 1,
-    "passed": true
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q03_ru_guard_one_annual_leave",
@@ -50,17 +42,13 @@
         14
       ]
     ],
-    "engine_status": "ok",
-    "engine_sql": "SELECT lb.balance_days AS annual_leave_balance FROM leave_balances lb JOIN leave_types lt ON lt.leave_type_id = lb.leave_type_id JOIN users u ON u.user_id = lb.user_id WHERE u.name = 'Guard One' AND lt.code = 'annual' AND lb.year = 2026",
-    "engine_rows": [
-      [
-        14
-      ]
-    ],
-    "engine_error": null,
+    "engine_status": "error",
+    "engine_sql": null,
+    "engine_rows": [],
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
     "attempts": 1,
-    "llm_calls": 1,
-    "passed": true
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q04_sites_list",
@@ -80,26 +68,13 @@
         "open"
       ]
     ],
-    "engine_status": "ok",
-    "engine_sql": "SELECT name, status FROM sites ORDER BY name",
-    "engine_rows": [
-      [
-        "Acme Tower Gate A",
-        "open"
-      ],
-      [
-        "Green Park Lobby",
-        "open"
-      ],
-      [
-        "Harbor Mall Main Entrance",
-        "open"
-      ]
-    ],
-    "engine_error": null,
+    "engine_status": "error",
+    "engine_sql": null,
+    "engine_rows": [],
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
     "attempts": 1,
-    "llm_calls": 1,
-    "passed": true
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q05_invoice_total",
@@ -110,17 +85,13 @@
         100
       ]
     ],
-    "engine_status": "ok",
-    "engine_sql": "SELECT SUM(total_amount) AS total_invoiced FROM invoice_runs",
-    "engine_rows": [
-      [
-        100
-      ]
-    ],
-    "engine_error": null,
+    "engine_status": "error",
+    "engine_sql": null,
+    "engine_rows": [],
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
     "attempts": 1,
-    "llm_calls": 1,
-    "passed": true
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q06_customer_of_site",
@@ -131,25 +102,13 @@
         "Harbor Mall LLC"
       ]
     ],
-    "engine_status": "ok",
+    "engine_status": "error",
     "engine_sql": null,
     "engine_rows": [],
-    "engine_error": "Could not produce a valid query after 3 attempts. Last problem: output was not valid plan+SQL JSON: ValidationError",
-    "attempts": 3,
-    "llm_calls": 3,
-    "passed": true,
-    "first_run": {
-      "engine_status": "error",
-      "engine_sql": null,
-      "engine_error": "Could not produce a valid query after 3 attempts. Last problem: output was not valid plan+SQL JSON: ValidationError",
-      "attempts": 3,
-      "llm_calls": 3
-    },
-    "rerun": {
-      "run": 2,
-      "passed": true,
-      "note": "Passed on the single batched re-run after two engine fixes: (1) PlanAndSQL coerces sql=null to '' and empty SQL triggers an explicit correction instead of a Pydantic ValidationError loop; (2) prompt gained representative values for name/status columns and a rule to match person/site names on the name column instead of asking for clarification. Per-case SQL of the re-run was not re-captured in this file; the pytest re-run result was 5 passed."
-    }
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
+    "attempts": 1,
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q07_attendance_october",
@@ -160,17 +119,13 @@
         14
       ]
     ],
-    "engine_status": "ok",
-    "engine_sql": "SELECT COUNT(*) AS attendance_records FROM attendance_records WHERE work_date BETWEEN '2026-10-01' AND '2026-10-31'",
-    "engine_rows": [
-      [
-        14
-      ]
-    ],
-    "engine_error": null,
+    "engine_status": "error",
+    "engine_sql": null,
+    "engine_rows": [],
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
     "attempts": 1,
-    "llm_calls": 1,
-    "passed": true
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q08_ru_employees_working",
@@ -181,17 +136,13 @@
         6
       ]
     ],
-    "engine_status": "ok",
-    "engine_sql": "SELECT COUNT(*) AS `employees` FROM `users` WHERE `status` = 1",
-    "engine_rows": [
-      [
-        6
-      ]
-    ],
-    "engine_error": null,
+    "engine_status": "error",
+    "engine_sql": null,
+    "engine_rows": [],
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
     "attempts": 1,
-    "llm_calls": 1,
-    "passed": true
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q09_pending_leave",
@@ -202,25 +153,13 @@
         1
       ]
     ],
-    "engine_status": "ok",
+    "engine_status": "error",
     "engine_sql": null,
     "engine_rows": [],
-    "engine_error": "Could not produce a valid query after 3 attempts. Last problem: output was not valid plan+SQL JSON: ValidationError",
-    "attempts": 3,
-    "llm_calls": 3,
-    "passed": true,
-    "first_run": {
-      "engine_status": "error",
-      "engine_sql": null,
-      "engine_error": "Could not produce a valid query after 3 attempts. Last problem: output was not valid plan+SQL JSON: ValidationError",
-      "attempts": 3,
-      "llm_calls": 3
-    },
-    "rerun": {
-      "run": 2,
-      "passed": true,
-      "note": "Passed on the single batched re-run after two engine fixes: (1) PlanAndSQL coerces sql=null to '' and empty SQL triggers an explicit correction instead of a Pydantic ValidationError loop; (2) prompt gained representative values for name/status columns and a rule to match person/site names on the name column instead of asking for clarification. Per-case SQL of the re-run was not re-captured in this file; the pytest re-run result was 5 passed."
-    }
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
+    "attempts": 1,
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q10_guard_one_attendance",
@@ -231,25 +170,13 @@
         7
       ]
     ],
-    "engine_status": "ok",
+    "engine_status": "error",
     "engine_sql": null,
     "engine_rows": [],
-    "engine_error": "Which guard is referred to as 'Guard One'? Please provide the guard's user_id, user_code, or full name.",
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
     "attempts": 1,
-    "llm_calls": 1,
-    "passed": true,
-    "first_run": {
-      "engine_status": "clarification",
-      "engine_sql": null,
-      "engine_error": "Which guard is referred to as 'Guard One'? Please provide the guard's user_id, user_code, or full name.",
-      "attempts": 1,
-      "llm_calls": 1
-    },
-    "rerun": {
-      "run": 2,
-      "passed": true,
-      "note": "Passed on the single batched re-run after two engine fixes: (1) PlanAndSQL coerces sql=null to '' and empty SQL triggers an explicit correction instead of a Pydantic ValidationError loop; (2) prompt gained representative values for name/status columns and a rule to match person/site names on the name column instead of asking for clarification. Per-case SQL of the re-run was not re-captured in this file; the pytest re-run result was 5 passed."
-    }
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q11_payroll_net_total",
@@ -260,17 +187,13 @@
         71050
       ]
     ],
-    "engine_status": "ok",
-    "engine_sql": "SELECT SUM(`total_net`) AS `total_net_payroll` FROM `payroll_runs`",
-    "engine_rows": [
-      [
-        71050
-      ]
-    ],
-    "engine_error": null,
+    "engine_status": "error",
+    "engine_sql": null,
+    "engine_rows": [],
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
     "attempts": 1,
-    "llm_calls": 1,
-    "passed": true
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q12_customer_names",
@@ -287,23 +210,13 @@
         "Green Park Residences"
       ]
     ],
-    "engine_status": "ok",
-    "engine_sql": "SELECT `name` FROM `customers`",
-    "engine_rows": [
-      [
-        "Acme Facilities"
-      ],
-      [
-        "Harbor Mall LLC"
-      ],
-      [
-        "Green Park Residences"
-      ]
-    ],
-    "engine_error": null,
+    "engine_status": "error",
+    "engine_sql": null,
+    "engine_rows": [],
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
     "attempts": 1,
-    "llm_calls": 1,
-    "passed": true
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q13_ru_harbor_shift",
@@ -314,25 +227,13 @@
         "Mall Day Shift"
       ]
     ],
-    "engine_status": "ok",
+    "engine_status": "error",
     "engine_sql": null,
     "engine_rows": [],
-    "engine_error": "Could not produce a valid query after 3 attempts. Last problem: output was not valid plan+SQL JSON: ValidationError",
-    "attempts": 3,
-    "llm_calls": 3,
-    "passed": true,
-    "first_run": {
-      "engine_status": "error",
-      "engine_sql": null,
-      "engine_error": "Could not produce a valid query after 3 attempts. Last problem: output was not valid plan+SQL JSON: ValidationError",
-      "attempts": 3,
-      "llm_calls": 3
-    },
-    "rerun": {
-      "run": 2,
-      "passed": true,
-      "note": "Passed on the single batched re-run after two engine fixes: (1) PlanAndSQL coerces sql=null to '' and empty SQL triggers an explicit correction instead of a Pydantic ValidationError loop; (2) prompt gained representative values for name/status columns and a rule to match person/site names on the name column instead of asking for clarification. Per-case SQL of the re-run was not re-captured in this file; the pytest re-run result was 5 passed."
-    }
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
+    "attempts": 1,
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q14_probation_count",
@@ -343,17 +244,13 @@
         1
       ]
     ],
-    "engine_status": "ok",
-    "engine_sql": "SELECT COUNT(*) AS probation_employees FROM users WHERE employment_status = 'probation'",
-    "engine_rows": [
-      [
-        1
-      ]
-    ],
-    "engine_error": null,
-    "attempts": 2,
-    "llm_calls": 2,
-    "passed": true
+    "engine_status": "error",
+    "engine_sql": null,
+    "engine_rows": [],
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
+    "attempts": 1,
+    "llm_calls": 0,
+    "passed": false
   },
   {
     "id": "q15_approved_attendance",
@@ -364,24 +261,12 @@
         10
       ]
     ],
-    "engine_status": "ok",
+    "engine_status": "error",
     "engine_sql": null,
     "engine_rows": [],
-    "engine_error": "Could not produce a valid query after 3 attempts. Last problem: output was not valid plan+SQL JSON: ValidationError",
-    "attempts": 3,
-    "llm_calls": 3,
-    "passed": true,
-    "first_run": {
-      "engine_status": "error",
-      "engine_sql": null,
-      "engine_error": "Could not produce a valid query after 3 attempts. Last problem: output was not valid plan+SQL JSON: ValidationError",
-      "attempts": 3,
-      "llm_calls": 3
-    },
-    "rerun": {
-      "run": 2,
-      "passed": true,
-      "note": "Passed on the single batched re-run after two engine fixes: (1) PlanAndSQL coerces sql=null to '' and empty SQL triggers an explicit correction instead of a Pydantic ValidationError loop; (2) prompt gained representative values for name/status columns and a rule to match person/site names on the name column instead of asking for clarification. Per-case SQL of the re-run was not re-captured in this file; the pytest re-run result was 5 passed."
-    }
+    "engine_error": "LLM generation failed: OpenRouter error: HTTP 404",
+    "attempts": 1,
+    "llm_calls": 0,
+    "passed": false
   }
 ]

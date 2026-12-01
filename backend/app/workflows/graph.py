@@ -172,7 +172,9 @@ class ChatWorkflow:
             }
         if follow:
             rewritten = lang.deterministic_rewrite(raw, history)
-            if rewritten is None:
+            if rewritten is not None:
+                resolved = rewritten
+            else:
                 try:
                     hist_text = "\n".join(
                         f"{m['role']}: {m['text']}" for m in history[-6:]

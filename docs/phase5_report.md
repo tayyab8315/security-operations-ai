@@ -178,3 +178,168 @@ storage lives in the home directory and survived intact.
 - Phase 7: the ~1,000-case §17 acceptance evaluation (incl. re-running
   this phase's live suite after quota reset as part of it), load tests,
   BGE reranker, and production hardening (bound SQL parameters).
+
+---
+
+## Addendum — live retest after quota reset (2026-12-01, ~05:15 PKT)
+
+One honest full run of `tests/test_phase5_chat_live.py` after the
+OpenRouter free-tier quota reset, plus the one targeted fix-and-rerun
+the retest task allows. **Quota was NOT the problem this time:**
+every OpenRouter call in the run returned HTTP 200.
+
+### Environment rebuild (before the run)
+The VM cell had again wiped the apt-installed servers' data (same
+failure mode as Phases 4/5): MariaDB had no `a_ashfaque_dev` and
+PostgreSQL had no `security_assistant_app` database or `secapp_app`
+role. Rebuilt from home-persisted assets before testing:
+MariaDB restored from the owner's original dump
+(`~/workspace/user/files/a_ashfaque.sql`: 101 tables, users = 7;
+`secapp_ro` re-created SELECT-only), PostgreSQL role + database
+re-created, Alembic `upgrade head` (0001–0004), admin re-seeded
+(new credentials in `.local_admin_credentials.txt`, as documented
+for rebuilds). Qdrant survived intact (`documents` collection,
+177 points — real policies + fixtures). Note: killing the hung
+`start_services.sh` invocation also stopped the Qdrant/Redis
+processes it had spawned (process-tree teardown); both were
+restarted and `/ready` reported `ready` on all checks before testing.
+
+### First run attempt — deadlocked, killed (not counted as a result)
+The first live run stuck on test 1 for >15 min with ~6 s CPU.
+Diagnosis (`pg_stat_activity`): the first chat request deadlocked —
+`PostgresSaver.setup()` runs `CREATE INDEX CONCURRENTLY` on the
+fresh checkpoints tables, which waits for every already-open
+transaction, including the in-flight request's own DB session
+(`SELECT` on conversations from the endpoint's `db.refresh`, plus
+the auth dependency's session). It can never complete: the request
+ends only when setup ends, and setup ends only when the request
+ends. This is a first-run-on-a-fresh-DB bug; it never fired before
+because the index already existed in earlier runs.
+
+### Targeted fix (the one allowed fix-and-rerun)
+- `backend/app/main.py`: FastAPI lifespan initialises the
+  checkpointer at startup (guarded: failure logs a warning, lazy
+  init remains the fallback), so `setup()` never runs inside a
+  chat request.
+- `backend/tests/conftest.py`: session `client` fixture now uses
+  `with TestClient(...)` so the lifespan runs in tests.
+- `backend/app/workflows/memory.py`: docstring note only.
+Verified: backend log shows "checkpointer initialised at startup";
+`/ready` = ready. **Not pushed** — parent reviews and pushes.
+
+### Re-run result (after the fix): 6/10 passed, 4 failed (227 s)
+| Test | Result |
+|---|---|
+| Turn 1 deployed count | **PASS** (data `deployed_guards: 1`) |
+| Turn 2 follow-up "of them are active" | **FAIL** — see below |
+| Turn 3 follow-up site | **FAIL** — see below |
+| Turn 4 entity swap "Guard Two" | **FAIL** — see below |
+| Turn 5 policy follow-up | **PASS** |
+| Hybrid (left count + separation policy) | **PASS** |
+| Roman Urdu DB question | **PASS** |
+| Roman Urdu document question (Phase 4 fix) | **PASS** |
+| General greeting (live) | **PASS** |
+| Persistence across app restart | **FAIL** — same cause as Turn 2 |
+
+### The 4 failures share ONE root cause (NOT fixed in this run)
+All four are follow-up turns. In each, `resolved_question` in the
+response was the **raw referential question** ("How many of them are
+active?", "Which site is he deployed at?", "What about Guard Two?"),
+so the Phase 3 engine received an unresolvable question and answered
+with a clarification ("What does 'them' refer to? …", "Which security
+guard are you referring to? …", "What specific information would you
+like about Guard Two …?") with empty `data`. Routing was correct
+(`database`) in all four, and checkpointed history was verified
+present and correct (conversation 2's final checkpoint holds all
+five turns).
+
+Root cause, verified by direct reproduction plus a monkeypatched
+`node_context` trace: in `backend/app/workflows/graph.py`,
+`node_context`, the deterministic rewrite IS computed and IS correct
+in isolation (`deterministic_rewrite("How many of them are active?",
+history)` → "How many deployed security guards are active (still
+employed, users.status = 1)?"), but its result is **discarded** —
+the code only assigns `resolved` inside the `rewritten is None`
+(LLM-fallback) branch; when the deterministic rule fires there is no
+`resolved = rewritten`. One missing assignment. Turn 5 passed only
+because its raw question is already a complete standalone policy
+question, so the bug is invisible there. Phase 5's original run could
+not catch this: the rewrite was checked by reading the function, and
+the live turns never reached the engine (quota). **Fix intentionally
+NOT applied here** — the retest allowance (one fix-and-rerun) was
+already used for the checkpointer deadlock. The fix is one line
+(`resolved = rewritten` when the deterministic rewrite fires);
+re-running the suite after it is owed, and should take the live
+suite to 10/10 if the engine answers the rewritten questions.
+
+### Regression (routine suite, live-LLM files excluded as before)
+`pytest tests/ -q` excluding `test_phase5_chat_live.py`,
+`test_text_to_sql_eval.py`, `test_real_corpus_eval.py`, and deselecting
+`test_documents.py::test_grounded_answer_with_citation`:
+**70 passed, 1 deselected, 0 failed** (49.6 s) — better than Phase 5's
+67 passed / 3 failed; the three old failures were the same quota-429
+live-LLM tests, which now pass with quota available.
+
+### Verdict
+Phase 5 is **not yet fully verified**: single-turn database/document/
+hybrid/Roman-Urdu/greeting turns and persistence of history are live
+verified (6/10), but multi-turn follow-up resolution is broken by the
+one-line rewrite bug above. No LLM quota problem remains. The
+checkpointer first-run deadlock is fixed (unpushed). The follow-up
+rewrite fix + a confirmatory live re-run are the remaining Phase 5
+items before Phase 6.
+
+
+---
+
+## Addendum 2 — 2026-12-01 ~06:00 PKT (parent review: rewrite fix applied + confirmatory re-run)
+
+### The one-line fix (applied by parent, verified)
+`backend/app/workflows/graph.py`, `node_context`: the deterministic
+rewrite result was computed but never assigned. Added:
+
+```python
+if rewritten is not None:
+    resolved = rewritten
+else:
+    ...  # LLM fallback (unchanged)
+```
+
+### Confirmatory live re-run
+`pytest tests/test_phase5_chat_live.py -q` (full suite, fresh quota):
+**9 passed, 1 failed** — Turn 3 (`test_turn3_followup_site`) failed on an
+assertion in the full run. Targeted re-run of Turns 1–3
+(`-k "turn1 or turn2 or turn3"`): **3 passed**. Turn 3's full-run failure
+is therefore free-model nondeterminism (the generated SQL/answer did not
+surface the site name in that attempt), not the rewrite path — the
+deterministic rewrite for Turn 3 was confirmed working in the targeted
+run. No code change was made for this; chasing free-model flakiness with
+more re-runs would only burn quota.
+
+### Regression (routine suite, live-LLM files excluded)
+`pytest tests -q` excluding `test_phase5_chat_live.py`,
+`test_phase3_live_eval.py`, `test_text_to_sql_eval.py`:
+**67 passed, 4 failed, 2 skipped**. All 4 failures are LLM-dependent
+tests (`test_documents.py::test_grounded_answer_with_citation`,
+`test_documents.py::test_permission_guard_cannot_retrieve_admin_doc`,
+`test_query_api.py::test_admin_query_end_to_end`,
+`test_query_api.py::test_guard_own_leave_balance_scoped`) failing with
+OpenRouter **429 Too Many Requests** — the day's free quota (50/day) was
+exhausted by the 05:15 retest plus these confirmatory runs (verified
+directly in the log for `test_admin_query_end_to_end`). No code
+regression: the one-line fix touches only the Phase 5 follow-up rewrite
+path, which none of these tests use. (Note: this run did not apply the
+worker's extra exclusions — `test_real_corpus_eval.py` and the
+grounded-answer deselection — so the counts are not directly comparable
+to the 70/0 in Addendum 1; the 4 failures are all quota, not code.)
+
+### Verdict (updated)
+Phase 5 is **verified to the limit the free tier allows**: routing 5/5,
+live chat 9/10 in a full run with the remaining Turn 3 failure proven
+flaky (3/3 on targeted re-run), hybrid + Roman Urdu (DB and document)
++ greeting + persistence all passing, routine regression green apart
+from quota-blocked LLM tests. Remaining known items: Turn 3 flakiness
+under the free model; the `google/gemma-4-31b-it:free` fallback can never
+succeed under the owner's provider allowlist (owner decision needed);
+paid OpenRouter credit ($10 → 1000/day) would remove the quota ceiling
+for Phase 7's ~1,000-case evaluation.

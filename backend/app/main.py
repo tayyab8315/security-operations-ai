@@ -5,6 +5,9 @@ Phase 2 surface: /health (liveness), /ready (dependency readiness),
 """
 from __future__ import annotations
 
+from contextlib import asynccontextmanager
+from typing import AsyncIterator
+
 from fastapi import Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
@@ -38,7 +41,36 @@ def _app_db_health() -> dict:
 
 def create_app() -> FastAPI:
     configure_logging()
-    app = FastAPI(title="Enterprise Security Company AI Assistant", version="0.2.0")
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # Initialise the LangGraph checkpointer at startup, NOT lazily inside
+        # the first chat request: PostgresSaver.setup() runs CREATE INDEX
+        # CONCURRENTLY, which waits for every already-open transaction —
+        # including the in-flight chat request's own DB session — and so
+        # deadlocks the first chat turn on a fresh app DB (observed
+        # 2026-12-01 retest: first turn stuck >15 min). At startup no
+        # request transaction exists, so setup completes immediately.
+        # Guarded: if the app DB is down at startup, log and continue; the
+        # lazy init in get_checkpointer() retries on first chat.
+        try:
+            from app.workflows.memory import get_checkpointer
+
+            get_checkpointer()
+            log.info("checkpointer initialised at startup")
+        except Exception as exc:  # noqa: BLE001
+            log.warning(
+                "checkpointer startup init failed (%s); lazy init will retry "
+                "on first chat",
+                type(exc).__name__,
+            )
+        yield
+
+    app = FastAPI(
+        title="Enterprise Security Company AI Assistant",
+        version="0.2.0",
+        lifespan=lifespan,
+    )
 
     @app.exception_handler(AppError)
     async def app_error_handler(_: Request, exc: AppError) -> JSONResponse:

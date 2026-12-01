@@ -19,7 +19,11 @@ from app.main import create_app  # noqa: E402
 
 @pytest.fixture(scope="session")
 def client() -> TestClient:
-    return TestClient(create_app())
+    # Context-manager form runs the app lifespan, so the LangGraph
+    # checkpointer is initialised at startup (see app/main.py) instead of
+    # lazily inside the first chat request.
+    with TestClient(create_app()) as test_client:
+        yield test_client
 
 
 @pytest.fixture(scope="session")
