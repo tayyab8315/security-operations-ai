@@ -1,14 +1,15 @@
 """Text-to-SQL engine (spec §5.13 end-to-end workflow).
 
-Pipeline: schema linking (deterministic) -> verified examples + semantic
-definitions retrieval -> ONE structured LLM call producing a Pydantic
+Pipeline: authorized semantic schema selection -> verified examples + semantic
+definitions retrieval -> structured LLM call producing a Pydantic
 query plan + MariaDB SQL -> SQLGlot validation (fail closed) -> guard
 row-scope check -> read-only execution -> deterministic result
 verification -> bounded self-correction (max 2 retries, every attempt
 re-validated; controls are never weakened to force success).
 
-The LLM never sees the full schema, never sees hard-denied columns, and
-never writes the numbers in the final summary — the summary is built
+The selection model sees authorized compact metadata; SQL generation receives
+only selected detailed schema. Neither receives hard-denied schema columns, and
+the LLM never writes the numbers in the deterministic SQL summary — the summary is built
 deterministically from the executed rows.
 """
 from __future__ import annotations
@@ -162,6 +163,8 @@ class TextToSQLEngine:
             for d in definitions
         ) or "- (none matched; rely on the schema and status vocabularies)"
         vocabs = []
+        visible_placeholders = [key for key in sorted(SYNTHETIC_STATUS_COLUMNS)
+                                if f"TABLE {key.split('.')[0]} " in schema_text]
         for key, spec in STATUS_VOCABULARIES.items():
             table = key.split(".")[0]
             if f"TABLE {table} " in schema_text:
@@ -216,7 +219,7 @@ class TextToSQLEngine:
             f"BUSINESS DEFINITIONS:\n{defs}\n\n"
             f"STATUS VOCABULARIES:\n" + ("\n".join(vocabs) or "- (none)") + "\n\n"
             + "SYNTHETIC STATUS COLUMNS (no business meaning; never filter/group by these): "
-            + ", ".join(sorted(SYNTHETIC_STATUS_COLUMNS)) + "\n\n"
+            + ", ".join(visible_placeholders) + "\n\n"
             f"VERIFIED EXAMPLES:\n{ex_text}\n\n"
             f"REPRESENTATIVE VALUES (actual data):\n{sample_values or '- (none)'}\n"
             f"{scope}\n\nQUESTION: {question}"
@@ -507,7 +510,7 @@ class TextToSQLEngine:
                          'Return JSON {"accepted": true or false, "reason": "short explanation"}.'},
                         {"role": "user", "content": json.dumps({"question": question, "sql": sql,
                           "schema": schema_text, "definitions": definitions,
-                          "synthetic_status_columns": sorted(SYNTHETIC_STATUS_COLUMNS)}, ensure_ascii=False)},
+                          "synthetic_status_columns": sorted(key for key in SYNTHETIC_STATUS_COLUMNS if key.split(".")[0] in view)}, ensure_ascii=False)},
                     ], task="verification")
                     review = _extract_json(body["choices"][0]["message"]["content"])
                     accepted = review.get("accepted") is True

@@ -192,9 +192,9 @@ def fanout_errors(tree, catalog):
 
 
 def synthetic_status_errors(sql, synthetic_columns):
-    """Fail closed on placeholder-status business predicates or grouping.
+    """Fail closed on use of placeholder status as a business answer.
     Resolve physical aliases per scope; unqualified status is rejected when
-    a placeholder-status source is present. Plain listing is permitted.
+    a placeholder-status source is present. Counts without status remain valid.
     """
     tree = parse_one(sql, read="mysql")
     for scope in traverse_scope(tree):
@@ -203,10 +203,10 @@ def synthetic_status_errors(sql, synthetic_columns):
         candidates = {alias for alias, name in aliases.items() if name + ".status" in synthetic_columns}
         if not candidates:
             continue
-        for clause in [scope.expression.args.get(k) for k in ("where", "having", "group", "qualify")] + list(scope.expression.args.get("joins") or []):
+        for clause in [scope.expression.args.get(k) for k in ("where", "having", "group", "qualify", "order")] + list(scope.expression.args.get("joins") or []) + list(scope.expression.expressions):
             if clause is None:
                 continue
             for col in clause.find_all(exp.Column):
                 if col.name.lower() == "status" and (not col.table or col.table.lower() in candidates):
-                    return ["Synthetic placeholder status cannot define business filters or grouping"]
+                    return ["Synthetic placeholder status has no confirmed business meaning"]
     return []

@@ -8,13 +8,13 @@ from __future__ import annotations
 import json
 import re
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 from app.semantic_layer.definitions import DEFINITIONS
 from app.text_to_sql.linking import LinkedSchema, _join_path
 
 class Selection(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    tables: list[str] = Field(max_length=101)
+    tables: list[str]
     needs_clarification: bool = False
     clarification: str | None = None
     simple_metric: Literal["active_guard_count", "active_employee_count"] | None = None
@@ -60,7 +60,7 @@ def selection_messages(question, metadata, definitions, correction=None):
 def resolve_selection(selection, catalog, allowed):
     allowed = set(allowed)
     seeds = list(dict.fromkeys(selection.tables))
-    if not seeds or not set(seeds).issubset(allowed):
+    if not seeds or len(selection.tables) > len(allowed) or not set(seeds).issubset(allowed):
         raise ValueError("Schema selection contains missing or unauthorized tables")
     expanded = list(seeds)
     for i, a in enumerate(seeds):
