@@ -32,7 +32,7 @@ def admin_token(client, admin_credentials):
 def counters(monkeypatch):
     calls = {"engine": 0, "rag": 0, "gateway": 0}
 
-    def fake_ask(self, question, *, role, business_user_id=None):
+    def fake_ask(self, question, *, role, business_user_id=None, **kwargs):
         calls["engine"] += 1
         return QueryOutcome(
             status="ok", question=question,

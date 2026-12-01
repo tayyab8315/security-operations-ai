@@ -4,6 +4,7 @@ import json
 import re
 from typing import Literal
 from pydantic import BaseModel, ConfigDict
+from app.semantic_layer.metrics import DataIntent, METRICS
 
 Route = Literal["database", "documents", "hybrid", "general", "spreadsheet",
                 "company_writing", "out_of_scope", "clarification"]
@@ -19,6 +20,7 @@ class IntentDecision(BaseModel):
     is_follow_up: bool = False
     database_question: str | None = None
     document_question: str | None = None
+    data_intent: DataIntent | None = None
 
 SYSTEM = (
     "Classify intent for a specialized security-company assistant. "
@@ -43,13 +45,17 @@ SYSTEM = (
     "Do not invent a connection to the company. For general choose social_act from greeting, thanks, farewell, wellbeing, "
     "capabilities, greeting_and_capabilities, acknowledgement, identity. For hybrid supply both standalone company subquestions "
     "with the original entities and conditions, in English for retrieval. Return JSON only with route, social_act, language, "
-    "standalone_question, is_follow_up, database_question, document_question; "
+    "standalone_question, is_follow_up, database_question, document_question, data_intent; "
+    "For database and hybrid, data_intent is an object with operation, entity, requested_filters, dimensions, date_range, "
+    "simple_metric. Use the supplied confirmed metric catalog; use a metric id only for its unrestricted scalar count, "
+    "otherwise null. Active (still employed) is not deployed; do not add deployment unless explicitly requested or "
+    "inherited from a genuine follow-up. No extra filters. For other routes data_intent is null. "
     "unused fields null. Do not answer the question."
 )
 
 def classify_input(raw, resolved, previous):
     return json.dumps({"original_question": raw, "resolved_question": resolved,
-                       "previous_user_question": previous}, ensure_ascii=False)
+                       "previous_user_question": previous, "confirmed_metrics": METRICS}, ensure_ascii=False)
 
 CAPABILITIES = {
     "english": "I specialize in this security company's operations. I can help with authorized company records (guards, shifts, deployments, customers, sites, attendance, leave, payroll and invoices), company policies and uploaded documents, combined database/document questions, company-work drafts, and spreadsheet analysis through the Analysis page.",

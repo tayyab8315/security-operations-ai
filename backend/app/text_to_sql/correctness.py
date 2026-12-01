@@ -7,6 +7,7 @@ from __future__ import annotations
 import re
 from sqlglot import exp, parse_one
 from sqlglot.optimizer.scope import traverse_scope
+from app.semantic_layer.metrics import METRICS
 
 
 def conjuncts(node):
@@ -98,11 +99,12 @@ def confirmed_count_errors(question, sql):
 
 def semantic_count_errors(metric, sql):
     """Confirmed scalar metrics are selected semantically, not by exact wording."""
-    required = {
-        "active_guard_count": {"role_id": 3, "status": 1},
-        "active_employee_count": {"status": 1},
-    }.get(metric)
-    return _validate_simple_count(required, sql) if required else []
+    rule = METRICS.get(metric)
+    if not rule:
+        return []
+    if metric == "deployed_guard_count":
+        return _validate_deployed_count(sql)
+    return _validate_simple_count(rule["filters"], sql)
 
 
 def _validate_simple_count(required, sql):
@@ -210,3 +212,97 @@ def synthetic_status_errors(sql, synthetic_columns):
                 if col.name.lower() == "status" and (not col.table or col.table.lower() in candidates):
                     return ["Synthetic placeholder status has no confirmed business meaning"]
     return []
+
+
+def _validate_deployed_count(sql):
+    """Conservative accepted shape for unrestricted deployed guard count."""
+    tree = parse_one(sql, read="mysql")
+    if not isinstance(tree, exp.Select) or len(list(tree.find_all(exp.Select))) != 1:
+        return ["Confirmed deployed count requires one direct SELECT with a distinct eligible guard key"]
+    physical = {t.alias_or_name.lower(): t.name.lower() for t in tree.find_all(exp.Table)}
+    if sorted(physical.values()) != ["shift_assignments", "users"] or len(tree.expressions) != 1:
+        return ["Confirmed deployed count requires only users and shift_assignments"]
+    if any(tree.args.get(k) is not None for k in ("group", "having", "limit", "offset")):
+        return ["Confirmed deployed count cannot contain grouping or limits"]
+    joins = tree.args.get("joins") or []
+    if len(joins) != 1 or str(joins[0].args.get("side") or "").upper() in ("LEFT", "RIGHT", "FULL"):
+        return ["Confirmed deployed count requires an inner eligibility join"]
+    projection = tree.expressions[0]
+    if isinstance(projection, exp.Alias):
+        projection = projection.this
+    user_alias = next(a for a, name in physical.items() if name == "users")
+    if not isinstance(projection, exp.Count) or not isinstance(projection.this, exp.Distinct):
+        return ["Confirmed deployed count requires COUNT(DISTINCT users.user_id)"]
+    cols = projection.this.expressions
+    if len(cols) != 1 or not isinstance(cols[0], exp.Column) or cols[0].table.lower() != user_alias or cols[0].name.lower() != "user_id":
+        return ["Count the eligible users.user_id"]
+    required = {("users", "role_id", "3"), ("users", "status", "1"),
+                ("shift_assignments", "status", "deployed")}
+    found = set()
+    relationship = False
+    where = tree.args.get("where")
+    for predicate in (conjuncts(where.this) if where else []) + conjuncts(joins[0].args.get("on")):
+        if not isinstance(predicate, exp.EQ):
+            return ["Unexpected predicate in unrestricted deployed count"]
+        a, b = predicate.this, predicate.expression
+        if isinstance(a, exp.Column) and isinstance(b, exp.Column):
+            if {physical.get(a.table.lower()), physical.get(b.table.lower())} == {"users", "shift_assignments"} and a.name.lower() == b.name.lower() == "user_id":
+                relationship = True
+                continue
+            return ["Unexpected relationship filter in deployed count"]
+        col, lit = (a, b) if isinstance(a, exp.Column) else (b, a)
+        if not isinstance(col, exp.Column) or not isinstance(lit, exp.Literal):
+            return ["Unexpected deployed count filter"]
+        key = (physical.get(col.table.lower()), col.name.lower(), lit.name)
+        if key not in required:
+            return ["Unexpected deployed count filter"]
+        found.add(key)
+    return [] if found == required and relationship else ["Missing confirmed deployed guard eligibility filters or relationship"]
+
+
+def aggregate_lineage_errors(tree, catalog):
+    """Conservative direct physical FK count check for filtered LEFT JOINs.
+
+    Does not claim complete derived-table or CTE lineage.
+    """
+    errors = []
+    for scope in traverse_scope(tree):
+        if not isinstance(scope.expression, exp.Select):
+            continue
+        physical = {a.lower(): source.name.lower()
+                    for a, (_, source) in scope.selected_sources.items()
+                    if isinstance(source, exp.Table)}
+        for join in scope.expression.args.get("joins") or []:
+            right = join.this.alias_or_name.lower()
+            if str(join.args.get("side") or "").upper() != "LEFT" or right not in physical:
+                continue
+            predicates = conjuncts(join.args.get("on"))
+            pairs = []
+            for pred in predicates:
+                if isinstance(pred, exp.EQ) and isinstance(pred.this, exp.Column) and isinstance(pred.expression, exp.Column):
+                    a, b = pred.this, pred.expression
+                    if b.table.lower() == right:
+                        a, b = b, a
+                    if a.table.lower() == right and b.table.lower() in physical and b.table.lower() != right:
+                        pairs.append((a, b))
+            if not pairs:
+                continue
+            if not any(any(col.table.lower() == right for col in pred.find_all(exp.Column))
+                       and not (isinstance(pred, exp.EQ) and isinstance(pred.this, exp.Column)
+                                and isinstance(pred.expression, exp.Column)
+                                and any((pred.this == a and pred.expression == b) or (pred.this == b and pred.expression == a) for a,b in pairs))
+                       for pred in predicates if pred is not None):
+                continue
+            for target, foreign in pairs:
+                info = catalog.table(physical[right])
+                if not info or target.name.lower() not in info.primary_key:
+                    continue
+                for count in scope.expression.find_all(exp.Count):
+                    if count.find_ancestor(exp.Select) is not scope.expression:
+                        continue
+                    operand = count.this
+                    if isinstance(operand, exp.Distinct) and len(operand.expressions) == 1:
+                        operand = operand.expressions[0]
+                    if isinstance(operand, exp.Column) and operand.table.lower() == foreign.table.lower() and operand.name.lower() == foreign.name.lower():
+                        errors.append("Filtered LEFT JOIN count can bypass eligibility; count the joined entity key instead, or isolate an independent metric in a separate aggregation")
+    return errors

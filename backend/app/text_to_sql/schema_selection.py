@@ -7,9 +7,9 @@ expands declared FK paths. Model output is advisory, never authorization.
 from __future__ import annotations
 import json
 import re
-from typing import Literal
 from pydantic import BaseModel, ConfigDict
 from app.semantic_layer.definitions import DEFINITIONS
+from app.semantic_layer.metrics import MetricId, METRICS
 from app.text_to_sql.linking import LinkedSchema, _join_path
 
 class Selection(BaseModel):
@@ -17,7 +17,7 @@ class Selection(BaseModel):
     tables: list[str]
     needs_clarification: bool = False
     clarification: str | None = None
-    simple_metric: Literal["active_guard_count", "active_employee_count"] | None = None
+    simple_metric: MetricId | None = None
 
 def definitions_for_schema(catalog, tables):
     """Select definitions by schema references, not user wording."""
@@ -46,22 +46,31 @@ SYSTEM = (
     "Only select exact table identifiers from the supplied authorized catalog. Include required bridge tables "
     "and all tables needed for metrics, dimensions, conditions and missing-relationship checks. "
     "Return JSON with tables (array), needs_clarification (boolean), clarification (string or null), "
-    "simple_metric (null or active_guard_count or active_employee_count). "
-    "Use a simple_metric only for an unrestricted scalar count of active guards or active employees respectively, "
+    "simple_metric (null or an id from confirmed_metrics). "
+    "Independently interpret original_question using prior questions only for genuine references. "
+    "Check normalized question and advisory intent for added or missing constraints; prefer the original meaning. "
+    "Active guards are not necessarily deployed. Use a simple_metric only for its unrestricted scalar count, "
     "without extra conditions, date restrictions or grouping. Otherwise use null. "
     "If the available schema cannot answer the request or its intent is ambiguous, request clarification."
 )
 
-def selection_messages(question, metadata, definitions, correction=None):
+def selection_messages(question, metadata, definitions, correction=None, *, original_question=None,
+                       data_intent=None, previous_questions=None):
     return [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": json.dumps({"question": question, "authorized_catalog": metadata,
-                 "business_definitions": definitions, "previous_validation_error": correction}, ensure_ascii=False)}]
+                 "business_definitions": definitions, "previous_validation_error": correction,
+                 "original_question": original_question or question, "advisory_intent": data_intent or {},
+                 "previous_user_questions": previous_questions or [], "confirmed_metrics": METRICS}, ensure_ascii=False)}]
 
 def resolve_selection(selection, catalog, allowed):
     allowed = set(allowed)
     seeds = list(dict.fromkeys(selection.tables))
     if not seeds or len(selection.tables) > len(allowed) or not set(seeds).issubset(allowed):
         raise ValueError("Schema selection contains missing or unauthorized tables")
+    if selection.simple_metric:
+        required = set(METRICS[selection.simple_metric]["required_tables"])
+        if set(seeds) != required:
+            raise ValueError("Unrestricted scalar metric requires exactly its confirmed tables")
     expanded = list(seeds)
     for i, a in enumerate(seeds):
         for b in seeds[i+1:]:

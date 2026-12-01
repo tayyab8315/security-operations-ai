@@ -52,6 +52,7 @@ class ChatState(TypedDict, total=False):
     is_follow_up: bool
     route: str  # database|documents|hybrid|general|clarification|spreadsheet|out_of_scope|company_writing
     social_act: str
+    data_intent: dict
     denial: bool
     sub_db_question: str
     sub_doc_question: str
@@ -140,7 +141,7 @@ class ChatWorkflow:
             "final_answer": "", "citations": [], "data": [], "retry_count": 0,
             "verification": {}, "denial": False, "route": "",
             "sub_db_question": "", "sub_doc_question": "", "doc_query": "",
-            "tool_trace": [], "social_act": "",
+            "tool_trace": [], "social_act": "", "data_intent": {},
         }
 
     # ------------------------------------------------------------------
@@ -172,7 +173,8 @@ class ChatWorkflow:
             language = intent.language_name(decision.language)
             label = decision.language if language != "English" else "english"
             common = {"detected_language": label, "resolved_question": normalized,
-                      "is_follow_up": decision.is_follow_up}
+                      "is_follow_up": decision.is_follow_up,
+                      "data_intent": decision.data_intent.model_dump() if decision.data_intent else {}}
             if decision.is_follow_up and not previous:
                 return {**common, "route": "clarification"}
             if decision.route == "general":
@@ -196,6 +198,10 @@ class ChatWorkflow:
             question,
             role=Role(state["role"]),
             business_user_id=state.get("business_user_id"),
+            original_question=state.get("raw_question") or question,
+            data_intent=state.get("data_intent") or {},
+            previous_questions=[m["text"][:2000] for m in (state.get("history") or [])[-12:]
+                                if m.get("role") == "user"] if state.get("is_follow_up") else [],
         )
         rows = [_jsonable(r) for r in outcome.rows]
         return {
@@ -371,7 +377,8 @@ class ChatWorkflow:
             "facts. Keep figures exactly as given. "
             + route_instructions(route)
         )
-        user = f"Question: {state['resolved_question']}\n\n" + "\n\n".join(facts)
+        user = (f"Original question: {state.get('raw_question') or state['resolved_question']}\n"
+                f"Resolved question: {state['resolved_question']}\n\n" + "\n\n".join(facts))
         allowed = set((state.get("verification") or {}).get("allowed_numbers") or [])
 
         draft: str | None = None
@@ -407,7 +414,8 @@ class ChatWorkflow:
                          "Set supported=false if any material claim is unsupported or the answer incomplete. "
                          + route_instructions(route)},
                         {"role": "user", "content": json.dumps({
-                            "question": state["resolved_question"], "evidence": facts,
+                            "original_question": state.get("raw_question") or state["resolved_question"],
+                            "question": state["resolved_question"], "data_intent": state.get("data_intent") or {}, "evidence": facts,
                             "draft": text, "response_language": lang_name}, ensure_ascii=False)}
                     ],
                 )
