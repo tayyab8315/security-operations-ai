@@ -54,7 +54,7 @@ def counters(monkeypatch):
     def fake_chat(self, *, task, messages, structured=False, temperature=0.0):
         calls["gateway"] += 1
         user_content = messages[-1]["content"] if messages else ""
-        if task == "routing" and structured:
+        if task in ("routing", "verification") and structured and "original_question" in user_content and "Classify intent for a specialized" in messages[0]["content"]:
             question = json.loads(user_content)["original_question"].lower()
             if "alaikum" in question:
                 content = json.dumps({"route": "general", "social_act": "greeting_and_capabilities", "language": "roman_urdu"})
@@ -142,7 +142,7 @@ def test_out_of_scope_uses_no_company_tools(client, admin_token, counters):
     assert "company" in body["answer"].lower()
     assert body["sql"] is None and body["data"] == [] and body["citations"] == []
     assert counters["engine"] == 0 and counters["rag"] == 0, counters
-    assert counters["gateway"] == 3, counters
+    assert counters["gateway"] == 4, counters
 
 
 def test_metadata_count_does_not_execute_sql_or_rag(client, admin_token, counters):

@@ -211,6 +211,53 @@ class ChatWorkflow:
                     "routing_diagnostics": {"status": exc.category, "attempts": exc.attempts,
                                             "codes": list(exc.codes)}}
         decision = result.value
+        review_status = "not_required"
+        review_attempts = 0
+        # Independently check scope refusals, explicit ambiguity, and privileged
+        # metadata routes. Do not double the calls on ordinary DB/RAG routing.
+        # Standalone unit tests may construct the workflow without settings.
+        if getattr(getattr(self, "settings", None), "routing_scope_review_enabled", True) and (
+            decision.route in ("out_of_scope", "schema_metadata")
+            or (decision.route == "clarification" and decision.clarification_question
+                and not (decision.is_follow_up and not previous))
+        ):
+            def review_call(messages):
+                self._llm_calls += 1
+                return self.gateway.chat(task="verification", structured=True, messages=messages)
+            try:
+                reviewed = decide(call=review_call, messages=[
+                    {"role": "system", "content": intent.SYSTEM + (
+                        "\nIndependently reassess company relevance, metadata intent and genuine ambiguity. "
+                        "Do not refuse valid company questions solely because they involve a technical term "
+                        "or an unregistered metric. Do not assume permission or perform retrieval.")},
+                    {"role": "user", "content": intent.classify_input(raw, resolved, previous, state.get("previous_clarification"))},
+                ], model=intent.IntentDecision, stage="routing_review", check=check,
+                    request_id=state.get("request_id", "-"))
+                review_attempts = reviewed.attempts
+                second = reviewed.value
+                if second.route != decision.route or (
+                    decision.route == "schema_metadata" and (
+                        second.metadata_operation != decision.metadata_operation or
+                        second.metadata_table != decision.metadata_table
+                    )
+                ):
+                    # Two disagreeing judgments cannot authorize a data route.
+                    log.warning("routing_disagreement request_id=%s first=%s second=%s",
+                                state.get("request_id", "-"), decision.route, second.route)
+                    return {"route": "technical_error",
+                            "detected_language": decision.language,
+                            "final_answer": _text("technical_error", decision.language),
+                            "routing_diagnostics": {"status": "routing_disagreement",
+                                                    "attempts": result.attempts,
+                                                    "review_attempts": review_attempts}}
+                review_status = "agreed"
+            except DecisionFailure as exc:
+                return {"route": "technical_error", "detected_language": decision.language,
+                        "final_answer": _text("technical_error", decision.language),
+                        "routing_diagnostics": {"status": "review_" + exc.category,
+                                                "attempts": result.attempts,
+                                                "review_attempts": exc.attempts,
+                                                "codes": list(exc.codes)}}
         normalized = (decision.standalone_question or resolved).strip()
         display_language = intent.language_name(decision.language)
         label = decision.language if display_language != "English" else "english"
@@ -219,7 +266,9 @@ class ChatWorkflow:
                   "data_intent": decision.data_intent.model_dump() if decision.data_intent else {},
                   "clarification_question": (decision.clarification_question or "")[:1000],
                   "routing_diagnostics": {"status": "repaired" if result.repaired else "ok",
-                                          "attempts": result.attempts}}
+                                          "attempts": result.attempts,
+                                          "scope_review": review_status,
+                                          "review_attempts": review_attempts}}
         if decision.is_follow_up and not previous:
             return {**common, "route": "clarification"}
         if decision.route == "schema_metadata":
