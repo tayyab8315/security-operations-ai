@@ -31,7 +31,7 @@ CASES = [
      "SELECT COUNT(*) FROM users WHERE role_id = 3 AND status = 1", "scalar"),
     ("q02_deployed_guards", "How many guards are currently deployed?",
      "SELECT COUNT(DISTINCT sa.user_id) FROM shift_assignments sa "
-     "JOIN users u ON u.user_id = sa.user_id WHERE sa.status = 'deployed' AND u.status = 1",
+     "JOIN users u ON u.user_id = sa.user_id WHERE sa.status = 'deployed' AND u.status = 1 AND u.role_id = 3",
      "scalar"),
     ("q03_ru_guard_one_annual_leave", "Guard One ki annual leave balance kitni hai?",
      "SELECT lb.balance_days FROM leave_balances lb "
@@ -93,7 +93,7 @@ def _engine_rows(outcome) -> list[tuple]:
 
 def _matches(mode: str, ref: list[tuple], got: list[tuple]) -> bool:
     if mode == "scalar":
-        return len(ref) == 1 and len(got) >= 1 and any(ref[0][0] == g[0] or ref[0] == g for g in got) and len(got) == 1
+        return len(ref) == 1 and len(got) == 1 and ref[0] == got[0]
     # Strict row multiset comparison, preserving column positions and multiplicity.
     if len(ref) != len(got):
         return False

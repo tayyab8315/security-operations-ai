@@ -25,6 +25,7 @@ export interface ChatResponse {
   citations: Citation[]
   data: DataRow[]
   sql?: string | null
+  query_details?: Record<string, unknown> | null
   verification: Record<string, unknown>
   usage: { workflow_llm_calls: number; engine_llm_calls: number }
 }

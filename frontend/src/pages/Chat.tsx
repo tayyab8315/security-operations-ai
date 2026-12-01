@@ -16,9 +16,10 @@ interface ThreadMessage {
   citations?: Citation[]
   data?: DataRow[]
   sql?: string | null
+  queryDetails?: Record<string, unknown> | null
 }
 
-function GeneratedSQL({ sql }: { sql: string }) {
+function GeneratedSQL({ sql, details }: { sql: string; details?: Record<string, unknown> | null }) {
   const [copyStatus, setCopyStatus] = useState('')
   async function copySQL() {
     try {
@@ -35,6 +36,13 @@ function GeneratedSQL({ sql }: { sql: string }) {
         <span className="muted small" role="status">{copyStatus}</span>
         <button type="button" onClick={copySQL}>Copy SQL</button>
       </div>
+      {details && <div className="small muted">
+        <div>Tables: {Array.isArray(details.tables) ? details.tables.join(', ') : 'Not recorded'}</div>
+        <div>Model: {String(details.model ?? 'Not recorded')} · Attempts: {String(details.attempts ?? 'Not recorded')}</div>
+        <div>Semantic review: {String(details.semantic_review ?? 'Not recorded')}</div>
+        <div>Result check: {String(details.result_check ?? 'Not recorded')} · Rows: {String(details.row_count ?? 'Not recorded')}</div>
+        <div>Checks are not a guarantee of business accuracy.</div>
+      </div>}
       <pre dir="ltr" tabIndex={0} aria-label="Generated SQL query"><code>{sql}</code></pre>
     </details>
   )
@@ -120,6 +128,7 @@ export default function Chat() {
           citations: resp.citations,
           data: resp.data,
           sql: resp.sql,
+          queryDetails: resp.query_details,
         },
       ])
       setError(null)
@@ -197,7 +206,7 @@ export default function Chat() {
                 {m.text}
                 {m.data && m.data.length > 0 && <DataTable rows={m.data} />}
                 {m.citations && <Citations citations={m.citations} />}
-                {m.role === 'assistant' && m.sql && <GeneratedSQL sql={m.sql} />}
+                {m.role === 'assistant' && m.sql && <GeneratedSQL sql={m.sql} details={m.queryDetails} />}
               </div>
             </div>
           ))}

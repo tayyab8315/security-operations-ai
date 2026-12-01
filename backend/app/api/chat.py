@@ -65,6 +65,7 @@ def chat(
 
     # Enforce disclosure at the API boundary, including after a role downgrade.
     result["sql"] = result.get("sql") if user.role == Role.admin else None
+    result["query_details"] = result.get("query_details") if result["sql"] else None
     db.add(ChatMessage(conversation_id=conv.id, role="user",
                        text=payload.message, route=result["route"]))
     db.add(ChatMessage(conversation_id=conv.id, role="assistant",

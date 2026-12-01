@@ -612,6 +612,9 @@ class ChatWorkflow:
                     and db_result.get("status") == "ok"
                     and (db_result.get("verification") or {}).get("verified") is True
                     else None),
+            "query_details": (db_result.get("verification") if role == Role.admin.value
+                              and db_result.get("status") == "ok"
+                              and db_result.get("sql") else None),
             "verification": result.get("verification") or {},
             "usage": {
                 "workflow_llm_calls": self._llm_calls,
