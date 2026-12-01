@@ -164,6 +164,7 @@ class OpenRouterGateway:
         structured: bool,
         temperature: float,
         max_tokens: int | None,
+        tools: list[dict] | None = None,
     ) -> dict:
         payload: dict = {
             "model": self.settings.model_for_provider(provider, task),
@@ -181,6 +182,11 @@ class OpenRouterGateway:
             payload["max_tokens"] = max(
                 max_tokens or 0, self.settings.gemini_max_tokens
             )
+        if tools:
+            if structured:
+                raise ValueError("structured output and native tools are separate modes")
+            payload["tools"] = tools
+            payload["tool_choice"] = "auto"
         if structured:
             payload["response_format"] = {"type": "json_object"}
         return payload
@@ -194,6 +200,7 @@ class OpenRouterGateway:
         structured: bool,
         temperature: float,
         max_tokens: int | None,
+        tools: list[dict] | None = None,
     ) -> dict:
         """One provider's bounded-retry call sequence (shared call path).
 
@@ -208,6 +215,7 @@ class OpenRouterGateway:
             structured=structured,
             temperature=temperature,
             max_tokens=max_tokens,
+            tools=tools,
         )
         headers = {
             "Authorization": f"Bearer {endpoint.api_key}",
@@ -256,6 +264,7 @@ class OpenRouterGateway:
         structured: bool = False,
         temperature: float = 0.0,
         max_tokens: int | None = None,
+        tools: list[dict] | None = None,
     ) -> dict:
         """One chat completion. Returns the decoded JSON body, annotated
         with the serving provider (``body["provider"]``).
@@ -276,6 +285,7 @@ class OpenRouterGateway:
                     structured=structured,
                     temperature=temperature,
                     max_tokens=max_tokens,
+                    tools=tools,
                 )
                 if idx > 0:
                     log.warning(
