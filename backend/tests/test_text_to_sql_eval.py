@@ -94,15 +94,14 @@ def _engine_rows(outcome) -> list[tuple]:
 def _matches(mode: str, ref: list[tuple], got: list[tuple]) -> bool:
     if mode == "scalar":
         return len(ref) == 1 and len(got) >= 1 and any(ref[0][0] == g[0] or ref[0] == g for g in got) and len(got) == 1
-    # rows: same count, and every reference row's values appear together
-    # in some engine row (engine may add harmless extra columns).
+    # Strict row multiset comparison, preserving column positions and multiplicity.
     if len(ref) != len(got):
         return False
     remaining = list(got)
     for ref_row in ref:
         hit = None
         for got_row in remaining:
-            if set(ref_row) <= set(got_row):
+            if ref_row == got_row:
                 hit = got_row
                 break
         if hit is None:

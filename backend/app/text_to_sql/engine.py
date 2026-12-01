@@ -38,6 +38,7 @@ from app.semantic_layer.examples import retrieve_examples
 from app.text_to_sql.linking import link_schema, tokenize
 from app.text_to_sql.plan import PlanAndSQL, QueryPlan
 from app.text_to_sql.validator import validate_sql
+from app.text_to_sql.correctness import confirmed_count_errors
 
 MAX_CORRECTIONS = 2
 FALLBACK_MODEL = "google/gemma-4-31b-it:free"
@@ -201,6 +202,10 @@ class TextToSQLEngine:
             "people use COUNT(*) or COUNT(DISTINCT user_id) as the definition "
             "requires. The sql field must ALWAYS be a concrete SELECT string "
             "unless needs_clarification is true — never return sql as null. "
+            "Plan tables must list exactly the physical tables used by SQL. "
+            "Expected columns must be exact output aliases. Use unique output aliases. "
+            "Use all columns of composite foreign keys. Avoid fan-out of numeric measures; "
+            "preaggregate child records or use EXISTS when filtering parent-level metrics. "
             "People and sites are identified by their name columns (users.name, "
             "sites.name): when a question names a person or site, match it with "
             "= on the name column using the supplied question; do NOT "
@@ -283,21 +288,26 @@ class TextToSQLEngine:
     def _verify(self, plan: QueryPlan, sql: str, result) -> dict:
         checks: list[str] = []
         verified = True
+        tree = sqlglot.parse_one(sql, read="mysql")
+        grouped = isinstance(tree, exp.Select) and tree.args.get("group") is not None
         if plan.intent in ("count", "aggregate"):
-            if len(result.rows) != 1:
+            if not grouped and len(result.rows) != 1:
                 verified = False
                 checks.append(f"expected exactly 1 aggregate row, got {len(result.rows)}")
-            else:
+            elif not grouped:
                 checks.append("single aggregate row as planned")
-            if not re.search(r"\b(COUNT|SUM|AVG|MIN|MAX)\s*\(", sql, re.I):
+            if not any(isinstance(node, exp.AggFunc) for node in tree.walk()):
                 verified = False
                 checks.append("plan is aggregate but SQL has no aggregate function")
         if plan.intent == "count" and "distinct" in (plan.aggregation or "").lower():
-            if "DISTINCT" not in sql.upper():
+            if not any(isinstance(node.this, exp.Distinct) for node in tree.find_all(exp.Count)):
                 verified = False
                 checks.append("plan asked for distinct count, SQL has no DISTINCT")
+        if plan.expected_columns and not set(c.casefold() for c in plan.expected_columns).issubset({c.casefold() for c in result.columns}):
+            verified = False
+            checks.append("result columns do not match planned aliases")
         if len(result.rows) == 0:
-            checks.append("empty result: execution succeeded, this is a genuine zero/empty result, not a failure")
+            checks.append("no matches for executed predicates; filter correctness is not independently proven")
         if result.truncated:
             verified = False
             checks.append("result was truncated at the row cap; answer may be incomplete")
@@ -373,11 +383,16 @@ class TextToSQLEngine:
             for d in relevant_definitions("active guard deployed employee still employed"):
                 if d not in definitions:
                     definitions.append(d)
-        examples = retrieve_examples(question, linked.tables)
+        examples = retrieve_examples(question, linked.tables, role=role)
         sample_values = ""  # Do not export raw business values in schema prompts.
 
         correction: str | None = None
         for attempt in range(MAX_CORRECTIONS + 1):
+            if attempt == 1:
+                expanded = link_schema(question, self.catalog, role=role, expanded_search=True)
+                view = self.catalog.filtered_schema(role, expanded.tables)
+                schema_text = self.catalog.render_schema_text(view)
+                examples = retrieve_examples(question, expanded.tables, role=role)
             outcome.attempts = attempt + 1
             messages = self._build_messages(
                 question, role, business_user_id, schema_text, definitions,
@@ -417,6 +432,13 @@ class TextToSQLEngine:
                 correction = _sanitize_error("; ".join(validation.errors))
                 continue
 
+            rule_errors = confirmed_count_errors(question, sql)
+            if rule_errors:
+                correction = "; ".join(rule_errors)
+                continue
+            if plan.tables and set(t.casefold() for t in plan.tables) != set(validation.tables):
+                correction = "plan tables must exactly match physical SQL tables"
+                continue
             if not set(validation.tables).issubset(view):
                 correction = "SQL references tables outside the provided authorized schema."
                 continue

@@ -55,6 +55,8 @@ def execute_sql(
         conn.execute(text(f"SET SESSION max_statement_time = {timeout_ms / 1000.0}"))
         result = conn.execute(text(sql))
         columns = list(result.keys())
+        if len({c.casefold() for c in columns}) != len(columns):
+            raise ValueError("duplicate result column names; use distinct aliases")
         fetched = result.fetchmany(row_cap + 1)
     truncated = len(fetched) > row_cap
     fetched = fetched[:row_cap]

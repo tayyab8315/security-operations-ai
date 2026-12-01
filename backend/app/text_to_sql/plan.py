@@ -39,7 +39,9 @@ class QueryPlan(BaseModel):
     @classmethod
     def _map_intent(cls, value: Any) -> str:
         text = str(value or "list").lower().strip()
-        return text if text in _INTENTS else "list"
+        if text not in _INTENTS:
+            raise ValueError("unsupported query intent")
+        return text
 
     @field_validator(
         "entities", "metrics", "dimensions", "filters", "tables", "expected_columns",
