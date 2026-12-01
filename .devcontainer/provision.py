@@ -36,11 +36,11 @@ def command(args, sql):
 
 
 def maria(sql):
-    return command(["sudo", "mariadb", "--batch", "--skip-column-names"], sql)
+    return command(["sudo", "-n", "mariadb", "--batch", "--skip-column-names"], sql)
 
 
 def postgres(sql, database="postgres"):
-    return command(["sudo", "-u", "postgres", "psql", "-X", "-v", "ON_ERROR_STOP=1",
+    return command(["sudo", "-n", "runuser", "-u", "postgres", "--", "psql", "-X", "-v", "ON_ERROR_STOP=1",
                     "-At", "-d", database], sql)
 
 
@@ -64,7 +64,7 @@ def databases():
                    "WHERE TABLE_SCHEMA='a_ashfaque_dev' AND TABLE_TYPE='BASE TABLE';")
     if maria(table_query) == "0":
         with DUMP.open("rb") as source:
-            subprocess.run(["sudo", "mariadb", "--binary-mode", "a_ashfaque_dev"],
+            subprocess.run(["sudo", "-n", "mariadb", "--binary-mode", "a_ashfaque_dev"],
                            stdin=source, check=True)
     if maria(table_query) != "101":
         raise SystemExit("Unexpected table count: refusing to launch. Review the isolated restore.")
