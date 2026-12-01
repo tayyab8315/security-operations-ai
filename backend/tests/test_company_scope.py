@@ -53,7 +53,7 @@ def test_supported_routes(route, question):
 
 def test_hybrid_requires_decomposed_questions():
     w, _ = workflow_for({"route": "hybrid"})
-    assert w.node_supervisor(state("company data and policy"))["route"] == "clarification"
+    assert w.node_supervisor(state("company data and policy"))["route"] == "technical_error"
     w, _ = workflow_for({"route": "hybrid", "database_question": "Count guards",
                          "document_question": "What is our deployment policy?"})
     result = w.node_supervisor(state("Count guards and explain policy"))
@@ -64,7 +64,7 @@ def test_hybrid_requires_decomposed_questions():
 @pytest.mark.parametrize("decision", [{"route": "web"}, {"route": "database", "extra": True}])
 def test_invalid_classification_fails_closed(decision):
     w, _ = workflow_for(decision)
-    assert w.node_supervisor(state("Hello"))["route"] == "clarification"
+    assert w.node_supervisor(state("Hello"))["route"] == "technical_error"
 
 
 def test_sensitive_gate_precedes_router():

@@ -29,6 +29,7 @@ from app.core.errors import AppError
 from app.database.models import Role
 from app.execution.service import execute_sql
 from app.llm.gateway import OpenRouterGateway
+from app.llm.structured import decide, DecisionFailure
 from app.schema_catalog.service import Catalog, load_catalog
 from app.semantic_layer.definitions import (
     STATUS_VOCABULARIES,
@@ -372,21 +373,30 @@ class TextToSQLEngine:
         # templates remain reference fixtures, not a question-answer shortcut.
         metadata = catalog_input(self.catalog, role)
         all_definitions = definitions_for_schema(self.catalog, metadata)
+        def select_schema(messages):
+            def check(candidate):
+                if not candidate.needs_clarification:
+                    if intent_metric and candidate.simple_metric != intent_metric:
+                        raise ValueError("Independent metric interpretations disagree")
+                    resolve_selection(candidate, self.catalog, metadata)
+            return decide(call=lambda prompt: self._call_llm(prompt, task="planning"),
+                          messages=messages, model=Selection, stage="schema_selection",
+                          check=check).value
+
         try:
-            decision = Selection.model_validate(_extract_json(self._call_llm(
-                selection_messages(question, metadata, all_definitions, **context), task="planning"
-            )["choices"][0]["message"]["content"]))
+            decision = select_schema(selection_messages(question, metadata, all_definitions, **context))
             if decision.needs_clarification:
                 outcome.status = "clarification"
                 outcome.error = decision.clarification or "The available schema cannot answer this request reliably."
                 return outcome
-            if intent_metric and decision.simple_metric != intent_metric:
-                raise ValueError("Independent metric interpretations disagree")
             linked = resolve_selection(decision, self.catalog, metadata)
             locked_metric = decision.simple_metric
-        except Exception:
-            outcome.status = "clarification"
-            outcome.error = "Could not reliably select authorized tables for this question."
+        except DecisionFailure as exc:
+            outcome.status = "error"
+            outcome.error = "A technical problem prevented reliable table selection. Please try again."
+            outcome.verification = {"schema_selection_error": exc.category, "attempts": exc.attempts}
+            outcome.usage = {"llm_calls": self._llm_calls, "prompt_tokens": self._prompt_tokens,
+                             "completion_tokens": self._completion_tokens}
             return outcome
         view = self.catalog.filtered_schema(role, linked.tables)
         schema_text = self.catalog.render_schema_text(view)
@@ -414,9 +424,7 @@ class TextToSQLEngine:
             if attempt == 1 and not pending:
                 # Reselect from the whole authorized metadata catalog on a correction.
                 try:
-                    revised = Selection.model_validate(_extract_json(self._call_llm(
-                        selection_messages(question, metadata, all_definitions, correction, **context), task="planning"
-                    )["choices"][0]["message"]["content"]))
+                    revised = select_schema(selection_messages(question, metadata, all_definitions, correction, **context))
                     if not revised.needs_clarification and revised.simple_metric == locked_metric:
                         expanded = resolve_selection(revised, self.catalog, metadata)
                         view = self.catalog.filtered_schema(role, expanded.tables)

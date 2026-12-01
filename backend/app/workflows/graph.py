@@ -28,6 +28,7 @@ from app.core.errors import AppError
 from app.core.logging import get_logger
 from app.database.models import Role
 from app.llm.gateway import OpenRouterGateway
+from app.llm.structured import decide, DecisionFailure
 from app.rag import service as rag_service
 from app.text_to_sql.engine import TextToSQLEngine
 from app.workflows.agent_tools import run_hybrid_tools, check_draft
@@ -53,6 +54,8 @@ class ChatState(TypedDict, total=False):
     route: str  # database|documents|hybrid|general|clarification|spreadsheet|out_of_scope|company_writing
     social_act: str
     data_intent: dict
+    routing_diagnostics: dict
+    clarification_question: str
     denial: bool
     sub_db_question: str
     sub_doc_question: str
@@ -74,6 +77,11 @@ class ChatState(TypedDict, total=False):
 # Deterministic texts (per language)
 # ---------------------------------------------------------------------------
 T = {
+    "technical_error": {
+        "english": "A technical problem prevented me from processing your request. Please try again.",
+        "roman_urdu": "Technical maslay ki wajah se main aapki request process nahi kar saka. Dobara koshish karein.",
+        "urdu": "تکنیکی مسئلے کی وجہ سے میں آپ کی درخواست پر عمل نہیں کر سکا۔ دوبارہ کوشش کریں۔",
+    },
     "insufficient": {
         "english": "I could not find enough evidence in the company documents to answer that. Please rephrase or ask about a specific policy.",
         "roman_urdu": "Company documents mein is sawal ka kaafi saboot nahi mila. Meherbani karke sawal dobara likhein ya kisi khaas policy ke baray mein poochein.",
@@ -136,12 +144,13 @@ class ChatWorkflow:
         # language, follow-ups and retrieval intent in one structured call.
         raw = state["raw_question"].strip()
         return {
-            "detected_language": "english", "is_follow_up": False,
+            "detected_language": state.get("detected_language") or "english", "is_follow_up": False,
             "resolved_question": raw, "db_result": {}, "doc_result": {},
             "final_answer": "", "citations": [], "data": [], "retry_count": 0,
             "verification": {}, "denial": False, "route": "",
             "sub_db_question": "", "sub_doc_question": "", "doc_query": "",
             "tool_trace": [], "social_act": "", "data_intent": {},
+            "routing_diagnostics": {}, "clarification_question": "",
         }
 
     # ------------------------------------------------------------------
@@ -160,35 +169,47 @@ class ChatWorkflow:
                         "final_answer": _text("denial", language)}
         previous = [m["text"][:2000] for m in (state.get("history") or [])[-12:]
                     if m.get("role") == "user"]
-        try:
+        def call(messages):
             self._llm_calls += 1
-            body = self.gateway.chat(task="routing", structured=True, messages=[
-                {"role": "system", "content": intent.SYSTEM},
-                {"role": "user", "content": intent.classify_input(raw, resolved, previous)},
-            ])
-            decision = intent.IntentDecision.model_validate_json(body["choices"][0]["message"]["content"])
+            return self.gateway.chat(task="routing", structured=True, messages=messages)
+
+        def check(decision):
             normalized = (decision.standalone_question or resolved).strip()
             if not normalized or len(normalized) > 8000:
                 raise ValueError("invalid standalone question")
-            language = intent.language_name(decision.language)
-            label = decision.language if language != "English" else "english"
-            common = {"detected_language": label, "resolved_question": normalized,
-                      "is_follow_up": decision.is_follow_up,
-                      "data_intent": decision.data_intent.model_dump() if decision.data_intent else {}}
-            if decision.is_follow_up and not previous:
-                return {**common, "route": "clarification"}
-            if decision.route == "general":
-                return {**common, "route": "general", "social_act": decision.social_act or "acknowledgement"}
-            if decision.route == "hybrid":
-                if not (decision.database_question or "").strip() or not (decision.document_question or "").strip():
-                    raise ValueError("hybrid subquestions missing")
-                return {**common, "route": "hybrid", "sub_db_question": decision.database_question,
-                        "sub_doc_question": decision.document_question}
-            return {**common, "route": decision.route}
-        except (AppError, ValueError, TypeError, KeyError, IndexError, AttributeError):
-            # No keyword-triggered data retrieval if semantic routing fails.
-            return {"route": "clarification",
-                    "final_answer": intent.scope_reply(language, unavailable=True)}
+            if decision.route == "hybrid" and not (
+                (decision.database_question or "").strip() and (decision.document_question or "").strip()
+            ):
+                raise ValueError("hybrid subquestions missing")
+
+        try:
+            result = decide(call=call, messages=[
+                {"role": "system", "content": intent.SYSTEM},
+                {"role": "user", "content": intent.classify_input(raw, resolved, previous)},
+            ], model=intent.IntentDecision, stage="routing", check=check,
+                request_id=state.get("request_id", "-"))
+        except DecisionFailure as exc:
+            return {"route": "technical_error", "final_answer": _text("technical_error", language),
+                    "routing_diagnostics": {"status": exc.category, "attempts": exc.attempts,
+                                            "codes": list(exc.codes)}}
+        decision = result.value
+        normalized = (decision.standalone_question or resolved).strip()
+        display_language = intent.language_name(decision.language)
+        label = decision.language if display_language != "English" else "english"
+        common = {"detected_language": label, "resolved_question": normalized,
+                  "is_follow_up": decision.is_follow_up,
+                  "data_intent": decision.data_intent.model_dump() if decision.data_intent else {},
+                  "clarification_question": (decision.clarification_question or "")[:1000],
+                  "routing_diagnostics": {"status": "repaired" if result.repaired else "ok",
+                                          "attempts": result.attempts}}
+        if decision.is_follow_up and not previous:
+            return {**common, "route": "clarification"}
+        if decision.route == "general":
+            return {**common, "route": "general", "social_act": decision.social_act or "acknowledgement"}
+        if decision.route == "hybrid":
+            return {**common, "route": "hybrid", "sub_db_question": decision.database_question,
+                    "sub_doc_question": decision.document_question}
+        return {**common, "route": decision.route}
 
     # ------------------------------------------------------------------
     # Branch helpers
@@ -294,7 +315,7 @@ class ChatWorkflow:
 
     def node_clarify(self, state: ChatState) -> dict:
         if not state.get("final_answer"):
-            return {"final_answer": _text("clarification", state["detected_language"])}
+            return {"final_answer": state.get("clarification_question") or _text("clarification", state["detected_language"])}
         return {}
 
     # ------------------------------------------------------------------
@@ -504,7 +525,8 @@ class ChatWorkflow:
                 {"database": "database", "documents": "document",
                  "hybrid": "hybrid", "general": "general",
                  "spreadsheet": "general", "out_of_scope": "general",
-                 "company_writing": "general", "clarification": "clarify"},
+                 "company_writing": "general", "clarification": "clarify",
+                 "technical_error": "clarify"},
             )
             for branch in ("database", "document", "hybrid"):
                 builder.add_edge(branch, "verification")
@@ -551,7 +573,8 @@ class ChatWorkflow:
                               and result.get("route") in ("database", "hybrid")
                               and db_result.get("status") == "ok"
                               and db_result.get("sql") else None),
-            "verification": result.get("verification") or {},
+            "verification": {**(result.get("verification") or {}),
+                             "routing": result.get("routing_diagnostics") or {}},
             "usage": {
                 "workflow_llm_calls": self._llm_calls,
                 "engine_llm_calls": db_usage.get("llm_calls", 0),

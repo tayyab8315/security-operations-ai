@@ -21,6 +21,7 @@ class IntentDecision(BaseModel):
     database_question: str | None = None
     document_question: str | None = None
     data_intent: DataIntent | None = None
+    clarification_question: str | None = None
 
 SYSTEM = (
     "Classify intent for a specialized security-company assistant. "
@@ -45,12 +46,15 @@ SYSTEM = (
     "Do not invent a connection to the company. For general choose social_act from greeting, thanks, farewell, wellbeing, "
     "capabilities, greeting_and_capabilities, acknowledgement, identity. For hybrid supply both standalone company subquestions "
     "with the original entities and conditions, in English for retrieval. Return JSON only with route, social_act, language, "
-    "standalone_question, is_follow_up, database_question, document_question, data_intent; "
+    "standalone_question, is_follow_up, database_question, document_question, data_intent, clarification_question; "
     "For database and hybrid, data_intent is an object with operation, entity, requested_filters, dimensions, date_range, "
     "simple_metric. Use the supplied confirmed metric catalog; use a metric id only for its unrestricted scalar count, "
-    "otherwise null. Active (still employed) is not deployed; do not add deployment unless explicitly requested or "
+    "otherwise null. Unregistered metrics and ordinary database counts/lists remain valid dynamic database requests, "
+    "not clarification solely because they lack a registered metric. Active (still employed) is not deployed; do not add deployment unless explicitly requested or "
     "inherited from a genuine follow-up. No extra filters. For other routes data_intent is null. "
-    "unused fields null. Do not answer the question."
+    "For genuine clarification supply clarification_question: one focused question in the user's language, "
+    "identifying what is missing; do not use a generic introduction. For other routes clarification_question is null. "
+    "Use JSON null only for nullable fields, false for unused booleans and empty arrays for unused lists. Do not answer the question."
 )
 
 def classify_input(raw, resolved, previous):

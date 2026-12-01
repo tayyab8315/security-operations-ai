@@ -7,9 +7,9 @@ expands declared FK paths. Model output is advisory, never authorization.
 from __future__ import annotations
 import json
 import re
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 from app.semantic_layer.definitions import DEFINITIONS
-from app.semantic_layer.metrics import MetricId, METRICS
+from app.semantic_layer.metrics import MetricId, METRICS, confirmed_metric
 from app.text_to_sql.linking import LinkedSchema, _join_path
 
 class Selection(BaseModel):
@@ -18,6 +18,16 @@ class Selection(BaseModel):
     needs_clarification: bool = False
     clarification: str | None = None
     simple_metric: MetricId | None = None
+
+    @field_validator("simple_metric", mode="before")
+    @classmethod
+    def registered_metric_only(cls, value):
+        return confirmed_metric(value)
+
+    @field_validator("tables", mode="before")
+    @classmethod
+    def optional_tables(cls, value):
+        return [] if value is None else value
 
 def definitions_for_schema(catalog, tables):
     """Select definitions by schema references, not user wording."""
@@ -51,6 +61,7 @@ SYSTEM = (
     "Check normalized question and advisory intent for added or missing constraints; prefer the original meaning. "
     "Active guards are not necessarily deployed. Use a simple_metric only for its unrestricted scalar count, "
     "without extra conditions, date restrictions or grouping. Otherwise use null. "
+    "A metric outside the confirmed registry is a normal dynamic request; use null rather than invent a metric ID. "
     "If the available schema cannot answer the request or its intent is ambiguous, request clarification."
 )
 
