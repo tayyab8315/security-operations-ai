@@ -2,7 +2,7 @@
 
 The Text-to-SQL engine, the RAG retriever and the OpenRouter gateway are
 replaced with counting fakes (monkeypatched at class/module level), so
-these tests prove the supervisor's deterministic routing and that the
+these tests exercise the supervisor's mocked semantic routing and that the
 general/clarification routes make ZERO database/document calls.
 """
 from __future__ import annotations
@@ -88,7 +88,7 @@ def _chat(client, token, message):
     return resp.json()
 
 
-def test_greeting_roman_urdu_goes_general_with_zero_calls(client, admin_token, counters):
+def test_greeting_roman_urdu_goes_general_without_data_calls(client, admin_token, counters):
     body = _chat(client, admin_token, "Assalam-o-Alaikum, tum kya kar sakte ho?")
     assert body["route"] == "general", body
     assert body["language"] == "roman_urdu", body
@@ -128,3 +128,12 @@ def test_referential_without_history_needs_clarification(client, admin_token, co
     body = _chat(client, admin_token, "Aur uska kya?")
     assert body["route"] == "clarification", body
     assert counters["engine"] == 0 and counters["rag"] == 0, counters
+
+
+def test_out_of_scope_uses_no_company_tools(client, admin_token, counters):
+    body = _chat(client, admin_token, "How many football players are on a team?")
+    assert body["route"] == "out_of_scope", body
+    assert "company" in body["answer"].lower()
+    assert body["sql"] is None and body["data"] == [] and body["citations"] == []
+    assert counters["engine"] == 0 and counters["rag"] == 0, counters
+    assert counters["gateway"] == 1, counters
