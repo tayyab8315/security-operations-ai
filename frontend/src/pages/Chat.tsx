@@ -7,6 +7,7 @@ import {
   type DataRow,
 } from '../lib/api'
 import DataTable from '../components/DataTable'
+import AssistantText from '../components/AssistantText'
 
 interface ThreadMessage {
   key: string
@@ -203,7 +204,7 @@ export default function Chat() {
                 )}
               </div>
               <div className="bubble">
-                {m.text}
+                {m.role === 'assistant' ? <AssistantText text={m.text} /> : m.text}
                 {m.data && m.data.length > 0 && <DataTable rows={m.data} />}
                 {m.citations && <Citations citations={m.citations} />}
                 {m.role === 'assistant' && m.sql && <GeneratedSQL sql={m.sql} details={m.queryDetails} />}

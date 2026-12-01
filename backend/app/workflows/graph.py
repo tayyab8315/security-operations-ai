@@ -32,6 +32,7 @@ from app.rag import service as rag_service
 from app.text_to_sql.engine import TextToSQLEngine
 from app.workflows import language as lang
 from app.workflows.agent_tools import run_hybrid_tools, check_draft
+from app.workflows.response_format import route_instructions, route_format_error
 from app.workflows.memory import get_checkpointer, thread_id_for
 
 log = get_logger("workflows.graph")
@@ -408,8 +409,9 @@ class ChatWorkflow:
     def node_respond(self, state: ChatState) -> dict:
         language = state["detected_language"]
         route = state["route"]
-        db = state.get("db_result") or {}
-        doc = state.get("doc_result") or {}
+        # A previous turn's evidence must never enter another route's response.
+        db = (state.get("db_result") or {}) if route in ("database", "hybrid") else {}
+        doc = (state.get("doc_result") or {}) if route in ("documents", "hybrid") else {}
 
         # Deterministic endings for non-ok branches (no LLM numbers).
         if route == "database" and db.get("status") != "ok":
@@ -443,10 +445,8 @@ class ChatWorkflow:
         system = (
             f"Write the final answer in {lang_name}. Use ONLY the verified "
             "facts provided. NEVER introduce a number that is not in the "
-            "facts. Keep figures exactly as given. When facts come from "
-            "both the database and documents, present the two parts "
-            "clearly separated and labelled. Cite document passages with "
-            "their [n] markers. Be concise and natural."
+            "facts. Keep figures exactly as given. "
+            + route_instructions(route)
         )
         user = f"Question: {state['resolved_question']}\n\n" + "\n\n".join(facts)
         allowed = set((state.get("verification") or {}).get("allowed_numbers") or [])
@@ -461,6 +461,8 @@ class ChatWorkflow:
             except AppError:
                 break
             issue = check_draft(text, allowed, len(chunks), _numbers_in)
+            if not issue:
+                issue = route_format_error(route, text)
             if issue:
                 user += "\n\nCorrect this issue in the previous draft: " + issue
                 continue
@@ -479,7 +481,8 @@ class ChatWorkflow:
                          "Check entities, filters, quantities, policies, citations, missing parts, "
                          "and whether the question was actually answered. Do not infer unsupported facts. "
                          "Return JSON only: {\\\"supported\\\": true or false, \\\"issues\\\": [short strings]}. "
-                         "Set supported=false if any material claim is unsupported or the answer incomplete."},
+                         "Set supported=false if any material claim is unsupported or the answer incomplete. "
+                         + route_instructions(route)},
                         {"role": "user", "content": json.dumps({
                             "question": state["resolved_question"], "evidence": facts,
                             "draft": text}, ensure_ascii=False)}

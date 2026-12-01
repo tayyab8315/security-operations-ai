@@ -225,3 +225,8 @@ table.data th { background: var(--panel-2); font-weight: 600; }
   overflow: auto;
   user-select: text;
 }
+
+/* Safe assistant text formatting; user messages remain literal. */
+.assistant-text ul { margin: 0.3rem 0; padding-inline-start: 1.4rem; }
+.assistant-text .answer-heading { font-weight: 600; margin-top: 0.3rem; }
+.assistant-text code { font-size: 0.9em; }
