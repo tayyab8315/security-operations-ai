@@ -107,3 +107,33 @@ def test_limit_over_max_rejected():
 def test_unparseable_sql_fails_closed():
     r = validate_sql("SELEC FROM WHERE )(", Role.admin)
     assert not r.ok
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT * FROM users",
+    "SELECT u.* FROM users u",
+    "WITH x AS (SELECT * FROM users) SELECT COUNT(*) FROM x",
+    "SELECT u.name FROM other_database.users u",
+    "SELECT missing.name FROM users u",
+    "SELECT name FROM users u JOIN sites s ON 1 = 1",
+])
+def test_unsafe_or_ambiguous_projection_rejected(sql):
+    assert not validate_sql(sql, Role.admin).ok
+
+
+def test_guard_scope_requires_mandatory_filter_for_every_alias():
+    from app.text_to_sql.engine import TextToSQLEngine
+    engine = TextToSQLEngine.__new__(TextToSQLEngine)
+    check = engine._guard_scope_ok
+    assert check("SELECT user_id FROM attendance_records WHERE user_id = 7",
+                 7, ["attendance_records"])
+    assert not check("SELECT user_id FROM attendance_records WHERE user_id = 7 OR 1 = 1",
+                     7, ["attendance_records"])
+    assert not check("SELECT user_id FROM attendance_records WHERE NOT user_id = 7",
+                     7, ["attendance_records"])
+    assert not check("SELECT a.user_id FROM attendance_records a JOIN leave_requests l "
+                     "ON 1 = 1 WHERE a.user_id = 7", 7,
+                     ["attendance_records", "leave_requests"])
+    assert check("SELECT a.user_id FROM attendance_records a JOIN leave_requests l "
+                 "ON a.user_id = l.user_id WHERE a.user_id = 7 AND l.user_id = 7",
+                 7, ["attendance_records", "leave_requests"])

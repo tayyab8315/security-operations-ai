@@ -14,6 +14,7 @@ deterministically from the executed rows.
 from __future__ import annotations
 
 import hashlib
+from datetime import date
 import json
 import re
 from dataclasses import dataclass, field
@@ -40,7 +41,6 @@ from app.text_to_sql.validator import validate_sql
 
 MAX_CORRECTIONS = 2
 FALLBACK_MODEL = "google/gemma-4-31b-it:free"
-REFERENCE_DATE = "2026-11-30"
 
 # Tables whose rows belong to an individual employee: a guard may only
 # ever see their own rows in these (enforced on the validated AST).
@@ -209,7 +209,7 @@ class TextToSQLEngine:
             "clarification question and an empty sql string."
         )
         user = (
-            f"Reference date (today): {REFERENCE_DATE}.\n\n"
+            f"Reference date (today): {date.today().isoformat()}.\n\n"
             f"SCHEMA (permission-filtered, relevant tables only):\n{schema_text}\n\n"
             f"BUSINESS DEFINITIONS:\n{defs}\n\n"
             f"STATUS VOCABULARIES:\n" + ("\n".join(vocabs) or "- (none)") + "\n\n"
@@ -233,15 +233,49 @@ class TextToSQLEngine:
             return True
         try:
             tree = sqlglot.parse_one(sql, read="mysql")
-        except Exception:  # noqa: BLE001
+            # Conservative policy for personal records: a flat SELECT with
+            # an explicit, mandatory WHERE restriction for EACH own-row
+            # table alias. Nested queries/CTEs/UNION require separate review.
+            if not isinstance(tree, exp.Select) or tree.args.get("with") or tree.args.get("with_"):
+                return False
+            if len(list(tree.find_all(exp.Select))) != 1:
+                return False
+            if any(tree.find_all(exp.Subquery)) or any(tree.find_all(exp.Union)):
+                return False
+            sources = list(tree.find_all(exp.Table))
+            own = [t for t in sources if t.name.lower() in OWN_ROW_TABLES]
+            if not own or len({t.alias_or_name.lower() for t in sources}) != len(sources):
+                return False
+            where = tree.args.get("where")
+            if where is None:
+                return False
+
+            def conjuncts(node):
+                if isinstance(node, exp.Paren):
+                    return conjuncts(node.this)
+                if isinstance(node, exp.And):
+                    return conjuncts(node.this) + conjuncts(node.expression)
+                return [node]
+
+            restricted = set()
+            for predicate in conjuncts(where.this):
+                if not isinstance(predicate, exp.EQ):
+                    continue
+                for col, literal in ((predicate.this, predicate.expression),
+                                     (predicate.expression, predicate.this)):
+                    if not isinstance(col, exp.Column) or col.name.lower() != "user_id":
+                        continue
+                    if not isinstance(literal, exp.Literal) or literal.is_string:
+                        continue
+                    if literal.name != str(business_user_id):
+                        continue
+                    if col.table:
+                        restricted.add(col.table.lower())
+                    elif len(sources) == 1:
+                        restricted.add(sources[0].alias_or_name.lower())
+            return all(t.alias_or_name.lower() in restricted for t in own)
+        except Exception:
             return False
-        for eq in tree.find_all(exp.EQ):
-            left, right = eq.this, eq.expression
-            for col_side, lit_side in ((left, right), (right, left)):
-                if isinstance(col_side, exp.Column) and col_side.name.lower() == "user_id":
-                    if isinstance(lit_side, exp.Literal) and lit_side.name == str(business_user_id):
-                        return True
-        return False
 
     # ------------------------------------------------------------------
     # Deterministic verification (spec §5.11)
@@ -260,7 +294,8 @@ class TextToSQLEngine:
                 checks.append("plan is aggregate but SQL has no aggregate function")
         if plan.intent == "count" and "distinct" in (plan.aggregation or "").lower():
             if "DISTINCT" not in sql.upper():
-                checks.append("warning: plan asked for distinct count, SQL has no DISTINCT")
+                verified = False
+                checks.append("plan asked for distinct count, SQL has no DISTINCT")
         if len(result.rows) == 0:
             checks.append("empty result: execution succeeded, this is a genuine zero/empty result, not a failure")
         if result.truncated:
@@ -339,7 +374,7 @@ class TextToSQLEngine:
                 if d not in definitions:
                     definitions.append(d)
         examples = retrieve_examples(question, linked.tables)
-        sample_values = self._sample_values(view)
+        sample_values = "" if role == Role.guard else self._sample_values(view)
 
         correction: str | None = None
         for attempt in range(MAX_CORRECTIONS + 1):
@@ -400,6 +435,10 @@ class TextToSQLEngine:
                 continue
 
             verification = self._verify(plan, sql, result)
+            if not verification["verified"]:
+                correction = _sanitize_error("; ".join(verification["checks"]))
+                outcome.verification = verification
+                continue
             outcome.rows = result.rows
             outcome.columns = result.columns
             outcome.verification = verification
