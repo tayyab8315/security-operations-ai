@@ -88,6 +88,9 @@ class Settings(BaseSettings):
     gemini_max_tokens: int = 2048
 
     schema_catalog_path: str = "docs/schema_catalog.json"
+    schema_semantic_enabled: bool = True
+    schema_min_semantic_score: float = 0.30
+    rag_adaptive_enabled: bool = True
 
     # --- Phase 4: document RAG + spreadsheet analysis ---
     document_storage_dir: str = "storage/documents"
