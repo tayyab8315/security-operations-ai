@@ -13,6 +13,7 @@ from __future__ import annotations
 
 CONFIRMED = "CONFIRMED"
 INFERRED = "INFERRED"
+UNCONFIRMED = "UNCONFIRMED"
 
 # ---------------------------------------------------------------------------
 # Business definitions
@@ -72,6 +73,21 @@ DEFINITIONS: list[dict] = [
         ),
         "sql_hint": "users.role_id = 3 AND shift_assignments.status = 'deployed' AND users.status = 1 (join on user_id)",
         "provenance": CONFIRMED,
+    },
+    {
+        "term": "open or available shift (business meaning unresolved)",
+        "aliases": ["open shifts", "available shifts", "vacant shifts"],
+        "definition": (
+            "The meaning of a shift being open for a worker to take has not been confirmed. "
+            "shifts.status is the active flag; shifts.publish_status is publication state; "
+            "shifts.accepting_bids is a separate flag; shifts.required_headcount and the related "
+            "assignment records may describe vacancies. These are distinct concepts. "
+            "shifts.starts_at and shifts.ends_at may matter when the user specifies a time window. "
+            "Do not assume one condition, combine them, or introduce time constraints without an explicit "
+            "user definition or approved business rule. Ask which interpretation is intended if it affects the result."
+        ),
+        "sql_hint": "No confirmed predicate for open shift; ask for clarification unless user explicitly defines it.",
+        "provenance": UNCONFIRMED,
     },
     {
         "term": "numeric status rule",

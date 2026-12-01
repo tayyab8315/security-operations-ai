@@ -1,0 +1,12 @@
+# Routing reliability and authorized schema metadata
+
+Structured routing and schema selection now use a bounded format/validation retry. A malformed model response is not an ambiguous user request. Provider errors already handled by the gateway are reported separately; no unconditional extra provider retries. Diagnostic logs record stage, request ID where available, attempt and safe error codes, not raw questions, SQL, model payloads or secrets. The chat API exposes routing status/attempts in verification and the audit record. Model-proposed unregistered scalar metric IDs are treated as unconfirmed (null), not invented business rules. The confirmed metric validators remain intact; known conflicting metrics are rejected.
+
+A dedicated schema_metadata route supports table count, table list and visible columns for admins only, using the reviewed catalog, not live information_schema or arbitrary SQL. No credentials are exposed; previously stored metadata answers are hidden from downgraded roles in history. Count/list data derives from the role-authorized catalog. New metadata and technical_error route labels are strings; no migration required.
+
+Open shift availability has no approved definition. The semantic catalog now explicitly records that ambiguity as UNCONFIRMED. The selector and reviewer are instructed to request specific clarification if the user has not defined the condition; a user-defined condition can be queried dynamically. No new status mapping or SQL template was assumed. Previous focused clarifications are provided as untrusted context on genuine follow-ups. This is semantic guidance, not a universal deterministic proof of ambiguity detection.
+
+If routing fails before identifying the current language, the last detected language is used when available, otherwise English. SQL technical errors use a localized safe message (English/Roman Urdu/Urdu). The additional independent routing review is not yet implemented as a separate model stage; existing SQL and conversational reviews remain. No live provider or production database tests were run as part of these commits.
+
+Run:
+    PYTHONPATH=backend .venv/bin/python -m pytest backend/tests/test_structured_recovery.py backend/tests/test_schema_metadata.py backend/tests/test_company_scope.py backend/tests/test_dynamic_intelligence.py backend/tests/test_intent_preservation.py backend/tests/test_phase5_routing.py -q

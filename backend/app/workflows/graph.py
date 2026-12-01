@@ -34,7 +34,7 @@ from app.text_to_sql.engine import TextToSQLEngine
 from app.workflows.agent_tools import run_hybrid_tools, check_draft
 from app.workflows.response_format import route_instructions, route_format_error
 from app.workflows import intent
-from app.agents import conversation
+from app.agents import conversation, schema_metadata
 from app.workflows.memory import get_checkpointer, thread_id_for
 
 log = get_logger("workflows.graph")
@@ -56,6 +56,9 @@ class ChatState(TypedDict, total=False):
     data_intent: dict
     routing_diagnostics: dict
     clarification_question: str
+    previous_clarification: str
+    metadata_operation: str
+    metadata_table: str | None
     denial: bool
     sub_db_question: str
     sub_doc_question: str
@@ -77,6 +80,11 @@ class ChatState(TypedDict, total=False):
 # Deterministic texts (per language)
 # ---------------------------------------------------------------------------
 T = {
+    "access_denied": {
+        "english": "Your current account does not have permission to access the requested information.",
+        "roman_urdu": "Aapke current account ko is maloomat tak access ki ijazat nahi hai.",
+        "urdu": "آپ کے موجودہ اکاؤنٹ کو درخواست کردہ معلومات تک رسائی کی اجازت نہیں ہے۔",
+    },
     "technical_error": {
         "english": "A technical problem prevented me from processing your request. Please try again.",
         "roman_urdu": "Technical maslay ki wajah se main aapki request process nahi kar saka. Dobara koshish karein.",
@@ -143,6 +151,9 @@ class ChatWorkflow:
         # Only reset per-turn state here. Semantic supervisor resolves
         # language, follow-ups and retrieval intent in one structured call.
         raw = state["raw_question"].strip()
+        previous_clarification = (state.get("clarification_question") or "") if (
+            state.get("route") == "clarification" and not state.get("denial")
+        ) else ""
         return {
             "detected_language": state.get("detected_language") or "english", "is_follow_up": False,
             "resolved_question": raw, "db_result": {}, "doc_result": {},
@@ -151,6 +162,8 @@ class ChatWorkflow:
             "sub_db_question": "", "sub_doc_question": "", "doc_query": "",
             "tool_trace": [], "social_act": "", "data_intent": {},
             "routing_diagnostics": {}, "clarification_question": "",
+            "previous_clarification": previous_clarification[:1000],
+            "metadata_operation": "", "metadata_table": None,
         }
 
     # ------------------------------------------------------------------
@@ -181,11 +194,16 @@ class ChatWorkflow:
                 (decision.database_question or "").strip() and (decision.document_question or "").strip()
             ):
                 raise ValueError("hybrid subquestions missing")
+            if decision.route == "schema_metadata":
+                if decision.metadata_operation is None:
+                    raise ValueError("metadata operation missing")
+                if decision.metadata_operation == "column_list" and not (decision.metadata_table or "").strip():
+                    raise ValueError("metadata table missing")
 
         try:
             result = decide(call=call, messages=[
                 {"role": "system", "content": intent.SYSTEM},
-                {"role": "user", "content": intent.classify_input(raw, resolved, previous)},
+                {"role": "user", "content": intent.classify_input(raw, resolved, previous, state.get("previous_clarification"))},
             ], model=intent.IntentDecision, stage="routing", check=check,
                 request_id=state.get("request_id", "-"))
         except DecisionFailure as exc:
@@ -204,6 +222,9 @@ class ChatWorkflow:
                                           "attempts": result.attempts}}
         if decision.is_follow_up and not previous:
             return {**common, "route": "clarification"}
+        if decision.route == "schema_metadata":
+            return {**common, "route": "schema_metadata", "metadata_operation": decision.metadata_operation,
+                    "metadata_table": decision.metadata_table}
         if decision.route == "general":
             return {**common, "route": "general", "social_act": decision.social_act or "acknowledgement"}
         if decision.route == "hybrid":
@@ -221,6 +242,8 @@ class ChatWorkflow:
             business_user_id=state.get("business_user_id"),
             original_question=state.get("raw_question") or question,
             data_intent=state.get("data_intent") or {},
+            response_language=intent.language_name(state.get("detected_language") or "english"),
+            previous_clarification=state.get("previous_clarification") if state.get("is_follow_up") else None,
             previous_questions=[m["text"][:2000] for m in (state.get("history") or [])[-12:]
                                 if m.get("role") == "user"] if state.get("is_follow_up") else [],
         )
@@ -282,6 +305,19 @@ class ChatWorkflow:
         )
         return {"db_result": db, "doc_result": doc,
                 "doc_query": doc.get("query_used", ""), "tool_trace": trace}
+
+    def node_metadata(self, state: ChatState) -> dict:
+        try:
+            result = schema_metadata.answer_metadata(
+                state.get("role"), state.get("metadata_operation"), state["detected_language"],
+                state.get("metadata_table"),
+            )
+            return {**result, "verification": {"metadata_source": "reviewed_catalog"}
+                    if not result.get("denial") else {"metadata_access_denied": True}}
+        except Exception as exc:
+            log.warning("metadata_failure request_id=%s type=%s", state.get("request_id", "-"), type(exc).__name__)
+            return {"route": "technical_error", "data": [],
+                    "final_answer": _text("technical_error", state["detected_language"])}
 
     def node_general(self, state: ChatState) -> dict:
         language = state["detected_language"]
@@ -367,8 +403,13 @@ class ChatWorkflow:
 
         # Deterministic endings for non-ok branches (no LLM numbers).
         if route == "database" and db.get("status") != "ok":
-            msg = db.get("summary") or db.get("error") or "The query could not be completed."
-            return {"final_answer": msg}
+            status = db.get("status")
+            if status == "clarification":
+                msg = db.get("summary") or db.get("error") or _text("clarification", language)
+                return {"route": "clarification", "final_answer": msg, "clarification_question": msg}
+            if status == "denied":
+                return {"route": "clarification", "denial": True, "final_answer": _text("access_denied", language)}
+            return {"route": "technical_error", "final_answer": _text("technical_error", language)}
         if route == "documents" and doc.get("status") != "evidence":
             return {"final_answer": _text("insufficient", language)}
         if route == "hybrid" and db.get("status") != "ok" and doc.get("status") != "evidence":
@@ -513,6 +554,7 @@ class ChatWorkflow:
             builder.add_node("document", self.node_document)
             builder.add_node("hybrid", self.node_hybrid)
             builder.add_node("general", self.node_general)
+            builder.add_node("metadata", self.node_metadata)
             builder.add_node("clarify", self.node_clarify)
             builder.add_node("verification", self.node_verification)
             builder.add_node("respond", self.node_respond)
@@ -526,13 +568,14 @@ class ChatWorkflow:
                  "hybrid": "hybrid", "general": "general",
                  "spreadsheet": "general", "out_of_scope": "general",
                  "company_writing": "general", "clarification": "clarify",
-                 "technical_error": "clarify"},
+                 "technical_error": "clarify", "schema_metadata": "metadata"},
             )
             for branch in ("database", "document", "hybrid"):
                 builder.add_edge(branch, "verification")
             builder.add_edge("verification", "respond")
             builder.add_edge("respond", "persist")
             builder.add_edge("general", "persist")
+            builder.add_edge("metadata", "persist")
             builder.add_edge("clarify", "persist")
             builder.add_edge("persist", END)
             self._graph = builder.compile(checkpointer=get_checkpointer())
@@ -574,7 +617,9 @@ class ChatWorkflow:
                               and db_result.get("status") == "ok"
                               and db_result.get("sql") else None),
             "verification": {**(result.get("verification") or {}),
-                             "routing": result.get("routing_diagnostics") or {}},
+                             "routing": result.get("routing_diagnostics") or {},
+                             "schema_selection": {k: v for k, v in (db_result.get("verification") or {}).items()
+                                                  if k in ("schema_selection_error", "attempts")}},
             "usage": {
                 "workflow_llm_calls": self._llm_calls,
                 "engine_llm_calls": db_usage.get("llm_calls", 0),

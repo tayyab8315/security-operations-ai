@@ -62,6 +62,8 @@ def counters(monkeypatch):
                 content = json.dumps({"route": "clarification", "is_follow_up": True, "language": "roman_urdu"})
             elif "leave policy" in question:
                 content = json.dumps({"route": "documents"})
+            elif "database" in question and "tables" in question:
+                content = json.dumps({"route": "schema_metadata", "metadata_operation": "table_count"})
             elif "football" in question:
                 content = json.dumps({"route": "out_of_scope"})
             else:
@@ -141,3 +143,10 @@ def test_out_of_scope_uses_no_company_tools(client, admin_token, counters):
     assert body["sql"] is None and body["data"] == [] and body["citations"] == []
     assert counters["engine"] == 0 and counters["rag"] == 0, counters
     assert counters["gateway"] == 3, counters
+
+
+def test_metadata_count_does_not_execute_sql_or_rag(client, admin_token, counters):
+    response = _chat(client, admin_token, "How many tables are in the company database?")
+    assert response["route"] == "schema_metadata"
+    assert response["sql"] is None and response["data"][0]["authorized_table_count"] > 0
+    assert counters["engine"] == counters["rag"] == 0

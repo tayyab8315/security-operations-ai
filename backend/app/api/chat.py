@@ -78,6 +78,7 @@ def chat(
         db, actor=user.email, action="chat.turn", target=f"conversation:{conv.id}",
         detail={"route": result["route"], "language": result["language"],
                 "usage": result["usage"],
+                "routing": (result["verification"] or {}).get("routing"),
                 "db_status": (result["verification"] or {}).get("db_status"),
                 "doc_status": (result["verification"] or {}).get("doc_status")},
     )
@@ -127,7 +128,10 @@ def conversation_messages(
     return {
         "conversation_id": conv.id,
         "messages": [
-            {"id": m.id, "role": m.role, "text": m.text, "route": m.route,
+            {"id": m.id, "role": m.role,
+             "text": ("Database metadata is restricted to administrators."
+                      if m.role == "assistant" and m.route == "schema_metadata" and user.role != Role.admin
+                      else m.text), "route": m.route,
              "sql": m.generated_sql if user.role == Role.admin and m.role == "assistant" else None,
              "created_at": m.created_at.isoformat() if m.created_at else None}
             for m in msgs

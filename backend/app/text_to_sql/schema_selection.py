@@ -62,16 +62,22 @@ SYSTEM = (
     "Active guards are not necessarily deployed. Use a simple_metric only for its unrestricted scalar count, "
     "without extra conditions, date restrictions or grouping. Otherwise use null. "
     "A metric outside the confirmed registry is a normal dynamic request; use null rather than invent a metric ID. "
-    "If the available schema cannot answer the request or its intent is ambiguous, request clarification."
+    "If an UNCONFIRMED business definition affects the result and the user has not supplied its meaning, "
+    "return needs_clarification=true with a focused question explaining the competing interpretations. "
+    "Do not equate a shift's active status with being available for a worker to take. "
+    "A user may explicitly define the condition; in that case proceed dynamically. "
+    "If the available schema cannot answer the request or its intent is ambiguous, request clarification. "
+    "Write the clarification in response_language. Use previous_clarification only to resolve a genuine answer to it."
 )
 
 def selection_messages(question, metadata, definitions, correction=None, *, original_question=None,
-                       data_intent=None, previous_questions=None):
+                       data_intent=None, previous_questions=None, response_language="English", previous_clarification=None):
     return [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": json.dumps({"question": question, "authorized_catalog": metadata,
                  "business_definitions": definitions, "previous_validation_error": correction,
                  "original_question": original_question or question, "advisory_intent": data_intent or {},
-                 "previous_user_questions": previous_questions or [], "confirmed_metrics": METRICS}, ensure_ascii=False)}]
+                 "previous_user_questions": previous_questions or [], "previous_clarification": previous_clarification,
+                 "response_language": response_language, "confirmed_metrics": METRICS}, ensure_ascii=False)}]
 
 def resolve_selection(selection, catalog, allowed):
     allowed = set(allowed)
