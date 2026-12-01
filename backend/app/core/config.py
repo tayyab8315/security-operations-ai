@@ -74,9 +74,9 @@ class Settings(BaseSettings):
     gemini_fallback_models: str = "gemini-3.5-flash-lite,gemini-3.5-flash,gemini-flash-lite-latest"
     openrouter_fallback_models: str = ""
     llm_model_cooldown_seconds: float = 60.0
-    sql_approved_queries_enabled: bool = True
+    sql_approved_queries_enabled: bool = False  # legacy setting; production SQL is always generated
     sql_schema_drift_check: bool = False
-    sql_semantic_review_enabled: bool = False
+    sql_semantic_review_enabled: bool = True
     sql_independent_planning_enabled: bool = False
     sql_candidate_count: int = Field(default=1, ge=1, le=3)
     # Per-task overrides; empty string means "use gemini_model".

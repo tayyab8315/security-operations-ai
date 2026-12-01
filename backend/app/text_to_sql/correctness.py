@@ -93,6 +93,19 @@ def confirmed_count_errors(question, sql):
     required = rules.get(q)
     if required is None:
         return []
+    return _validate_simple_count(required, sql)
+
+
+def semantic_count_errors(metric, sql):
+    """Confirmed scalar metrics are selected semantically, not by exact wording."""
+    required = {
+        "active_guard_count": {"role_id": 3, "status": 1},
+        "active_employee_count": {"status": 1},
+    }.get(metric)
+    return _validate_simple_count(required, sql) if required else []
+
+
+def _validate_simple_count(required, sql):
     tree = parse_one(sql, read="mysql")
     if not isinstance(tree, exp.Select) or len(list(tree.find_all(exp.Select))) != 1:
         return ["confirmed simple count requires a direct SELECT"]
@@ -176,3 +189,24 @@ def fanout_errors(tree, catalog):
             if any(c.table.lower() in multiplying for c in node.find_all(exp.Column)):
                 errors.append("parent aggregate may be multiplied by child rows; preaggregate or use EXISTS")
     return errors
+
+
+def synthetic_status_errors(sql, synthetic_columns):
+    """Fail closed on placeholder-status business predicates or grouping.
+    Resolve physical aliases per scope; unqualified status is rejected when
+    a placeholder-status source is present. Plain listing is permitted.
+    """
+    tree = parse_one(sql, read="mysql")
+    for scope in traverse_scope(tree):
+        aliases = {alias.lower(): source.name.lower() for alias, source in scope.sources.items()
+                   if isinstance(source, exp.Table)}
+        candidates = {alias for alias, name in aliases.items() if name + ".status" in synthetic_columns}
+        if not candidates:
+            continue
+        for clause in [scope.expression.args.get(k) for k in ("where", "having", "group", "qualify")] + list(scope.expression.args.get("joins") or []):
+            if clause is None:
+                continue
+            for col in clause.find_all(exp.Column):
+                if col.name.lower() == "status" and (not col.table or col.table.lower() in candidates):
+                    return ["Synthetic placeholder status cannot define business filters or grouping"]
+    return []

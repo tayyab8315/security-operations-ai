@@ -57,7 +57,9 @@ def counters(monkeypatch):
         if task == "routing" and structured:
             question = json.loads(user_content)["original_question"].lower()
             if "alaikum" in question:
-                content = json.dumps({"route": "general", "social_act": "greeting_and_capabilities"})
+                content = json.dumps({"route": "general", "social_act": "greeting_and_capabilities", "language": "roman_urdu"})
+            elif "aur uska" in question:
+                content = json.dumps({"route": "clarification", "is_follow_up": True, "language": "roman_urdu"})
             elif "leave policy" in question:
                 content = json.dumps({"route": "documents"})
             elif "football" in question:
