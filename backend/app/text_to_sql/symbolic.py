@@ -14,7 +14,6 @@ import re
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
-from sqlglot import exp
 
 from app.semantic_layer.definitions import SYNTHETIC_STATUS_COLUMNS, STATUS_VOCABULARIES
 from app.semantic_layer.metrics import METRICS
@@ -100,8 +99,10 @@ def literal(value):
             raise UnsupportedContract("Invalid numeric literal")
         return str(value)
     if isinstance(value, str) and len(value) <= 500 and not any(ord(ch) < 32 or ch == "\\" for ch in value):
-        # Only SQLGlot literal nodes, not interpolated SQL fragments.
-        return exp.Literal.string(value).sql(dialect="mysql")
+        # SQL-standard doubled quotes work with or without MariaDB's
+        # NO_BACKSLASH_ESCAPES mode. Backslashes and control characters
+        # were rejected above; no untrusted SQL fragments are accepted.
+        return "'" + value.replace("'", "''") + "'"
     raise UnsupportedContract("Unsupported literal")
 
 

@@ -668,7 +668,9 @@ class ChatWorkflow:
             "verification": {**(result.get("verification") or {}),
                              "routing": result.get("routing_diagnostics") or {},
                              "schema_selection": {k: v for k, v in (db_result.get("verification") or {}).items()
-                                                  if k in ("schema_selection_error", "attempts")}},
+                                                  if k in ("schema_selection_error", "attempts")},
+                             "sql_diagnostics": {k: v for k, v in (db_result.get("verification") or {}).items()
+                                                 if k in ("failure_stage", "failure_codes", "symbolic_status")}},
             "usage": {
                 "workflow_llm_calls": self._llm_calls,
                 "engine_llm_calls": db_usage.get("llm_calls", 0),

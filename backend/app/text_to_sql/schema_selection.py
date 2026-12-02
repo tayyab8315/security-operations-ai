@@ -7,7 +7,7 @@ expands declared FK paths. Model output is advisory, never authorization.
 from __future__ import annotations
 import json
 import re
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.semantic_layer.definitions import DEFINITIONS
 from app.semantic_layer.metrics import MetricId, METRICS, confirmed_metric
 from app.text_to_sql.linking import LinkedSchema, _join_path
@@ -20,6 +20,7 @@ class Selection(BaseModel):
     clarification: str | None = None
     simple_metric: MetricId | None = None
     query_contract: dict | None = None
+    explicit_projection_count: int | None = Field(default=None, ge=1, le=100)
 
     @field_validator("simple_metric", mode="before")
     @classmethod
@@ -59,6 +60,8 @@ SYSTEM = (
     "and all tables needed for metrics, dimensions, conditions and missing-relationship checks. "
     "Return JSON with tables (array), needs_clarification (boolean), clarification (string or null), "
     "simple_metric (null or an id from confirmed_metrics). "
+    "When the original question explicitly enumerates a complete list of output columns, independently "
+    "count them and set explicit_projection_count; otherwise use null. Do not count implicit fields or infer a list. "
     "Independently interpret original_question using prior questions only for genuine references. "
     "Check normalized question and advisory intent for added or missing constraints; prefer the original meaning. "
     "Active guards are not necessarily deployed. Use a simple_metric only for its unrestricted scalar count, "

@@ -29,7 +29,7 @@ from app.core.errors import AppError
 from app.database.models import Role
 from app.execution.service import execute_sql
 from app.llm.gateway import OpenRouterGateway
-from app.llm.structured import decide, DecisionFailure
+from app.llm.structured import decide, DecisionFailure, validation_codes
 from app.schema_catalog.service import Catalog, load_catalog
 from app.semantic_layer.definitions import (
     STATUS_VOCABULARIES,
@@ -412,6 +412,9 @@ class TextToSQLEngine:
         sample_values = ""  # Do not export raw business values in schema prompts.
 
         correction: str | None = None
+        failure_stage = "generation"
+        failure_codes = []
+        projection_count = decision.explicit_projection_count
         complex_query = len(linked.tables) >= 3
         planning_hint = ""
         symbolic_candidate = None
@@ -467,6 +470,7 @@ class TextToSQLEngine:
                 except Exception:
                     pass  # Previously validated authorized schema remains safe.
             outcome.attempts = attempt + 1
+            failure_stage = "generation"
             messages = self._build_messages(
                 question, role, business_user_id, schema_text, definitions,
                 examples, correction, sample_values,
@@ -508,7 +512,9 @@ class TextToSQLEngine:
                         pending = candidates[1:]
             except AppError as exc:
                 outcome.status = "error"
-                outcome.error = f"LLM generation failed: {exc.message}"
+                outcome.error = "LLM generation unavailable."
+                failure_stage = "provider_error"
+                failure_codes = list(validation_codes(exc))
                 break
             except Exception as exc:  # noqa: BLE001 - malformed LLM output
                 correction = _sanitize_error(
@@ -533,11 +539,18 @@ class TextToSQLEngine:
                 )
                 continue
 
+            failure_stage = "sql_validation"
             validation = validate_sql(sql, role, self.catalog)
             if not validation.ok:
                 correction = _sanitize_error("; ".join(validation.errors))
                 continue
 
+            failure_stage = "semantic_validation"
+            if projection_count is not None:
+                tree = sqlglot.parse_one(sql, read="mysql")
+                if len(tree.selects) != projection_count:
+                    correction = f"Explicit user output requires exactly {projection_count} columns, no extra projections"
+                    continue
             from app.text_to_sql.correctness import synthetic_status_errors
             rule_errors = (semantic_count_errors(locked_metric, sql)
                            + synthetic_status_errors(sql, SYNTHETIC_STATUS_COLUMNS)
@@ -564,7 +577,8 @@ class TextToSQLEngine:
                     break
 
             review_status = "not_requested"
-            if strategy == "symbolic" or self.settings.sql_semantic_review_enabled or original_question != question or locked_metric is not None:
+            failure_stage = "semantic_review"
+            if symbolic_candidate is not None or self.settings.sql_semantic_review_enabled or original_question != question or locked_metric is not None:
                 try:
                     body = self._call_llm([
                         {"role": "system", "content": "Independently review candidate MariaDB SQL. "
@@ -590,20 +604,29 @@ class TextToSQLEngine:
                     ], task="verification")
                     review = _extract_json(body["choices"][0]["message"]["content"])
                     accepted = review.get("accepted") is True
-                except Exception:
+                except AppError as exc:
                     outcome.status = "error"
                     outcome.error = "Independent SQL review unavailable; query not executed."
+                    failure_stage = "provider_error"
+                    failure_codes = list(validation_codes(exc))
+                    break
+                except Exception as exc:
+                    outcome.status = "error"
+                    outcome.error = "Independent SQL review unavailable; query not executed."
+                    failure_codes = list(validation_codes(exc))
                     break
                 if not accepted:
                     correction = "Independent SQL review rejected candidate: " + _sanitize_error(str(review.get("reason", "")))
                     continue
                 review_status = "model_accepted"
+            failure_stage = "execution"
             try:
                 result = execute_sql(sql)
             except Exception as exc:  # noqa: BLE001
                 correction = _sanitize_error(f"execution error: {type(exc).__name__}: {exc}")
                 continue
 
+            failure_stage = "result_verification"
             verification = self._verify(plan, sql, result)
             verification.update({"tables": validation.tables, "model": self._model_used,
                 "attempts": outcome.attempts, "semantic_review": review_status,
@@ -627,6 +650,9 @@ class TextToSQLEngine:
             outcome.status = "error"
             outcome.error = f"Could not produce a valid query after {MAX_CORRECTIONS + 1} attempts. Last problem: {correction}"
 
+        if outcome.status == "error":
+            outcome.verification.update({"failure_stage": failure_stage, "failure_codes": failure_codes,
+                                         "attempts": outcome.attempts, "symbolic_status": symbolic_reason})
         outcome.usage = {
             "llm_calls": self._llm_calls,
             "prompt_tokens": self._prompt_tokens,

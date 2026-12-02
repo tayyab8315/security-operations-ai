@@ -34,24 +34,32 @@ export default function Benchmark() {
       for (const item of batch) {
         if (stop.current || !mounted.current) break
         setCurrent(item.id)
+        const started = performance.now()
         try {
           const result = await api.benchmarkRun(item.id)
           if (mounted.current) setAttempts(previous => ({ ...previous, [item.id]: [...(previous[item.id] ?? []), result] }))
           const routing = result.verification?.routing as { status?: string } | undefined
           const schema = result.verification?.schema_selection as { schema_selection_error?: string } | undefined
-          if (routing?.status?.includes('provider_error') || schema?.schema_selection_error === 'provider_error') {
+          const sql = result.verification?.sql_diagnostics as { failure_stage?: string } | undefined
+          if (routing?.status?.includes('provider_error') || schema?.schema_selection_error === 'provider_error' || sql?.failure_stage === 'provider_error') {
             if (mounted.current) setError('Paused after an LLM provider failure. Check provider availability or quota, then continue remaining cases.')
             break
           }
         } catch (err) {
           if (!mounted.current) break
-          if (err instanceof ApiError && [401, 403, 409, 429].includes(err.status)) {
-            setError('Run stopped: ' + err.message)
-            break
-          }
+          const http = err instanceof ApiError ? err.status : undefined
+          const reason = http !== undefined
+            ? 'Benchmark HTTP failure (' + http + ').'
+            : 'Benchmark network/transport or invalid-response failure.'
           setAttempts(previous => ({ ...previous, [item.id]: [...(previous[item.id] ?? []), {
-            id: item.id, status: 'failed', reason: 'Benchmark request failed.', elapsed_ms: 0,
+            id: item.id, status: 'failed', reason,
+            elapsed_ms: Math.round(performance.now() - started),
+            http_status: http, error_kind: http !== undefined ? 'http' : 'network_or_transport',
           }]}))
+          // Stop rather than mark dozens of unattempted cases failed during
+          // an outage. A request may have executed server-side: no auto-retry.
+          setError(reason + ' Run paused. Check the server and provider, then retry this case or continue remaining.')
+          break
         }
       }
     } finally {
@@ -70,6 +78,9 @@ export default function Benchmark() {
   const passed = all.filter(r => r.status === 'passed').length
   const failed = all.filter(r => r.status === 'failed').length
   const excluded = all.length - passed - failed
+  const transportFailures = all.filter(r => r.error_kind).length
+  const generated = all.filter(r => r.generated_sql)
+  const symbolic = generated.filter(r => r.query_details?.generation_strategy === 'symbolic').length
   const remaining = cases.filter(c => !results[c.id])
   const retry = cases.filter(c => results[c.id] && results[c.id].status !== 'passed')
   const accuracy = passed + failed ? (100 * passed / (passed + failed)).toFixed(1) + '%' : '—'
@@ -83,6 +94,7 @@ export default function Benchmark() {
       passed, failed, excluded, scored_accuracy: accuracy,
       first_attempt_accuracy: firstAccuracy, first_attempt_passed: firstPassed, first_attempt_failed: firstFailed,
       total_attempts: allAttempts.length, recorded_llm_calls: calls,
+      transport_failures: transportFailures, generated_sql_count: generated.length, symbolic_sql_count: symbolic,
       elapsed_ms: totalMs, cases: cases.map(c => ({ ...c, result: results[c.id] ?? null, attempts: attempts[c.id] ?? [] })),
     }
     const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }))
@@ -112,6 +124,7 @@ export default function Benchmark() {
         <div className="benchmark-stats">
           {[['Latest accuracy', accuracy], ['First-attempt accuracy', firstAccuracy], ['Passed', passed], ['Failed', failed], ['Unscored', excluded],
             ['Passes / full suite', passed + '/' + (cases.length || 100)],
+            ['Transport failures', transportFailures], ['Symbolic SQL', symbolic + '/' + generated.length],
             ['Coverage', passed + failed + '/' + (cases.length || 100)], ['Recorded LLM calls', calls],
             ['Total case time', (totalMs / 1000).toFixed(1) + 's']].map(([label, value]) => (
               <div key={label}><span className="muted small">{label}</span><strong>{value}</strong></div>
@@ -145,6 +158,7 @@ export default function Benchmark() {
             {!r && <button disabled={running} onClick={() => void run([c], false)}>Run question</button>}
             {r && <>
               <p>{r.reason}</p>
+              {r.error_kind && <p className="small muted">Failure kind: {r.error_kind}{r.http_status !== undefined && ' · HTTP ' + r.http_status}</p>}
               <p className="small muted">Attempts: {(attempts[c.id] ?? []).map(a => a.status).join(' → ')}</p>
               <p className="small">Route: {r.route ?? '—'} · Language: {r.language ?? '—'}</p>
               {r.answer && <p className="benchmark-answer">{r.answer}</p>}

@@ -40,6 +40,8 @@ export interface BenchmarkResult {
   status: 'passed' | 'failed' | 'reference_error' | 'data_changed' | 'inconclusive'
   reason: string
   elapsed_ms: number
+  http_status?: number
+  error_kind?: 'http' | 'network_or_transport'
   expected?: DataRow[]
   actual?: DataRow[]
   answer?: string

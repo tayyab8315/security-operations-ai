@@ -1,6 +1,5 @@
 """Offline compiler and independent business-rule regression tests."""
-from types import SimpleNamespace
-import json
+import sqlite3
 
 import pytest
 from app.database.models import Role
@@ -130,3 +129,50 @@ def test_literal_injection_is_not_executable_sql():
     from sqlglot import exp
     assert not list(tree.find_all(exp.Or))
     assert len(list(tree.find_all(exp.Select))) == 1
+
+
+def test_leave_balance_multiple_data_states_without_touching_business_db():
+    """Execute the same compiled contract on isolated counterexample data."""
+    sql = compile_checked({
+        "root": "users", "person": {"kind": "guard", "employment": "employed"},
+        "mode": "root_rows", "outputs": [field("user_id"), {
+            "alias": "balance", "operation": "sum", "column": column("balance_days", 1),
+            "zero_if_empty": True, "relation": {
+                "steps": [step("leave_balances", "next", ["user_id"]),
+                          step("leave_types", "previous", ["leave_type_id"])],
+                "filters": [pred("year", 2026, 1), pred("code", "annual", 2)]}
+        }]})
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+            CREATE TABLE users(user_id INTEGER PRIMARY KEY, role_id INTEGER, status INTEGER);
+            CREATE TABLE leave_types(leave_type_id INTEGER PRIMARY KEY, code TEXT);
+            CREATE TABLE leave_balances(user_id INTEGER, leave_type_id INTEGER, year INTEGER, balance_days INTEGER);
+            INSERT INTO users VALUES (1,3,1),(2,3,1),(3,3,0),(4,1,1);
+            INSERT INTO leave_types VALUES (1,'annual'),(2,'sick');
+            INSERT INTO leave_balances VALUES (1,1,2026,14),(1,2,2026,10),(1,1,2025,50),
+                (3,1,2026,99),(4,1,2026,99);
+        """)
+        assert sorted(db.execute(sql).fetchall()) == [(1,14),(2,0)]
+        db.execute("INSERT INTO leave_balances VALUES (2,1,2026,7)")
+        assert sorted(db.execute(sql).fetchall()) == [(1,14),(2,7)]
+
+
+def test_count_guard_eligibility_in_counterexample_data():
+    sql = compile_checked({
+        "root": "shifts", "mode": "root_rows", "outputs": [field("shift_id"), {
+            "alias": "guard_count", "operation": "count", "column": column("user_id", 2), "distinct": True,
+            "relation": {"steps": [step("attendance_records", "next", ["shift_id"]),
+                                   step("users", "previous", ["user_id"], {"kind": "guard"})]}
+        }]})
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+            CREATE TABLE shifts(shift_id INTEGER PRIMARY KEY);
+            CREATE TABLE attendance_records(attendance_record_id INTEGER PRIMARY KEY, shift_id INTEGER, user_id INTEGER);
+            CREATE TABLE users(user_id INTEGER PRIMARY KEY, role_id INTEGER);
+            INSERT INTO shifts VALUES (1),(2);
+            INSERT INTO users VALUES (1,3),(2,1),(3,3);
+            INSERT INTO attendance_records VALUES (1,1,1),(2,1,1),(3,1,2),(4,1,3);
+        """)
+        assert sorted(db.execute(sql).fetchall()) == [(1,2),(2,0)]
+        db.execute("INSERT INTO attendance_records VALUES (5,2,2)")
+        assert sorted(db.execute(sql).fetchall()) == [(1,2),(2,0)]
