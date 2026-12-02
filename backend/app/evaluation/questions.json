@@ -249,7 +249,7 @@
     "id": "q042",
     "category": "Leave and HR",
     "question": "For every employed guard show user ID, name and total annual leave balance for 2026, with zero when no annual balance row exists.",
-    "reference_sql": "SELECT u.user_id,u.name,COALESCE(SUM(CASE WHEN lt.code='annual' THEN lb.balance_days ELSE 0 END),0) AS balance FROM users u LEFT JOIN leave_balances lb ON lb.user_id=u.user_id AND lb.year=2026 LEFT JOIN leave_types lt ON lt.leave_type_id=lb.leave_type_id WHERE u.status=1 AND u.role_id=3 GROUP BY u.user_id,u.name"
+    "reference_sql": "SELECT u.user_id,u.name,COALESCE((SELECT SUM(lb.balance_days) FROM leave_balances lb JOIN leave_types lt ON lt.leave_type_id=lb.leave_type_id WHERE lb.user_id=u.user_id AND lb.year=2026 AND lt.code='annual'),0) AS balance FROM users u WHERE u.status=1 AND u.role_id=3"
   },
   {
     "id": "q043",
@@ -417,7 +417,7 @@
     "id": "q070",
     "category": "Payroll",
     "question": "Return each payroll run ID, run code and total net amount of lines belonging to currently employed guards, including zero for runs with no such lines.",
-    "reference_sql": "SELECT pr.payroll_run_id,pr.run_code,COALESCE(SUM(CASE WHEN u.user_id IS NOT NULL THEN pl.net_amount ELSE 0 END),0) AS guard_net FROM payroll_runs pr LEFT JOIN payroll_lines pl ON pl.payroll_run_id=pr.payroll_run_id LEFT JOIN users u ON u.user_id=pl.user_id AND u.role_id=3 AND u.status=1 GROUP BY pr.payroll_run_id,pr.run_code"
+    "reference_sql": "SELECT pr.payroll_run_id,pr.run_code,COALESCE((SELECT SUM(pl.net_amount) FROM payroll_lines pl JOIN users u ON u.user_id=pl.user_id WHERE pl.payroll_run_id=pr.payroll_run_id AND u.role_id=3 AND u.status=1),0) AS guard_net FROM payroll_runs pr"
   },
   {
     "id": "q071",
