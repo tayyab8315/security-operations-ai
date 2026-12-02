@@ -4,7 +4,7 @@ import DataTable from '../components/DataTable'
 
 export default function Benchmark() {
   const [cases, setCases] = useState<BenchmarkCase[]>([])
-  const [results, setResults] = useState<Record<string, BenchmarkResult>>({})
+  const [attempts, setAttempts] = useState<Record<string, BenchmarkResult[]>>({})
   const [running, setRunning] = useState(false)
   const [current, setCurrent] = useState('')
   const [error, setError] = useState('')
@@ -29,23 +29,29 @@ export default function Benchmark() {
     stop.current = false
     setRunning(true)
     setError('')
-    if (reset) setResults({})
+    if (reset) setAttempts({})
     try {
       for (const item of batch) {
         if (stop.current || !mounted.current) break
         setCurrent(item.id)
         try {
           const result = await api.benchmarkRun(item.id)
-          if (mounted.current) setResults(previous => ({ ...previous, [item.id]: result }))
+          if (mounted.current) setAttempts(previous => ({ ...previous, [item.id]: [...(previous[item.id] ?? []), result] }))
+          const routing = result.verification?.routing as { status?: string } | undefined
+          const schema = result.verification?.schema_selection as { schema_selection_error?: string } | undefined
+          if (routing?.status?.includes('provider_error') || schema?.schema_selection_error === 'provider_error') {
+            if (mounted.current) setError('Paused after an LLM provider failure. Check provider availability or quota, then continue remaining cases.')
+            break
+          }
         } catch (err) {
           if (!mounted.current) break
           if (err instanceof ApiError && [401, 403, 409, 429].includes(err.status)) {
             setError('Run stopped: ' + err.message)
             break
           }
-          setResults(previous => ({ ...previous, [item.id]: {
+          setAttempts(previous => ({ ...previous, [item.id]: [...(previous[item.id] ?? []), {
             id: item.id, status: 'failed', reason: 'Benchmark request failed.', elapsed_ms: 0,
-          }}))
+          }]}))
         }
       }
     } finally {
@@ -54,6 +60,12 @@ export default function Benchmark() {
     }
   }
 
+  const results = Object.fromEntries(Object.entries(attempts).map(([id, history]) => [id, history[history.length - 1]]))
+  const first = Object.values(attempts).map(history => history[0])
+  const firstPassed = first.filter(r => r.status === 'passed').length
+  const firstFailed = first.filter(r => r.status === 'failed').length
+  const firstAccuracy = firstPassed + firstFailed ? (100 * firstPassed / (firstPassed + firstFailed)).toFixed(1) + '%' : '—'
+  const allAttempts = Object.values(attempts).flat()
   const all = Object.values(results)
   const passed = all.filter(r => r.status === 'passed').length
   const failed = all.filter(r => r.status === 'failed').length
@@ -61,15 +73,17 @@ export default function Benchmark() {
   const remaining = cases.filter(c => !results[c.id])
   const retry = cases.filter(c => results[c.id] && results[c.id].status !== 'passed')
   const accuracy = passed + failed ? (100 * passed / (passed + failed)).toFixed(1) + '%' : '—'
-  const calls = all.reduce((sum, r) => sum + (r.usage?.workflow_llm_calls ?? 0) + (r.usage?.engine_llm_calls ?? 0), 0)
-  const totalMs = all.reduce((sum, r) => sum + r.elapsed_ms, 0)
+  const calls = allAttempts.reduce((sum, r) => sum + (r.usage?.workflow_llm_calls ?? 0) + (r.usage?.engine_llm_calls ?? 0), 0)
+  const totalMs = allAttempts.reduce((sum, r) => sum + r.elapsed_ms, 0)
   const categories = Array.from(new Set(cases.map(c => c.category)))
 
   function exportReport() {
     const report = {
       exported_at: new Date().toISOString(), total: cases.length, completed: all.length,
-      passed, failed, excluded, scored_accuracy: accuracy, recorded_llm_calls: calls,
-      elapsed_ms: totalMs, cases: cases.map(c => ({ ...c, result: results[c.id] ?? null })),
+      passed, failed, excluded, scored_accuracy: accuracy,
+      first_attempt_accuracy: firstAccuracy, first_attempt_passed: firstPassed, first_attempt_failed: firstFailed,
+      total_attempts: allAttempts.length, recorded_llm_calls: calls,
+      elapsed_ms: totalMs, cases: cases.map(c => ({ ...c, result: results[c.id] ?? null, attempts: attempts[c.id] ?? [] })),
     }
     const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }))
     const a = document.createElement('a')
@@ -96,13 +110,14 @@ export default function Benchmark() {
         <div className="small" role="status">{all.length}/{cases.length || 100} completed {current && ' · Running ' + current}</div>
         {error && <p className="error-box">{error}</p>}
         <div className="benchmark-stats">
-          {[['Scored accuracy', accuracy], ['Passed', passed], ['Failed', failed], ['Unscored', excluded],
+          {[['Latest accuracy', accuracy], ['First-attempt accuracy', firstAccuracy], ['Passed', passed], ['Failed', failed], ['Unscored', excluded],
+            ['Passes / full suite', passed + '/' + (cases.length || 100)],
             ['Coverage', passed + failed + '/' + (cases.length || 100)], ['Recorded LLM calls', calls],
             ['Total case time', (totalMs / 1000).toFixed(1) + 's']].map(([label, value]) => (
               <div key={label}><span className="muted small">{label}</span><strong>{value}</strong></div>
           ))}
         </div>
-        <p className="small muted">Accuracy = passed / (passed + failed). Empty-set matches, reference failures and changing data are unscored; review coverage separately. The comparison checks structured result values, not the full natural-language answer, and matching results on small data do not prove SQL equivalence.</p>
+        <p className="small muted">Accuracy = passed / (passed + failed). First-attempt accuracy stays unchanged when a case is retried. Latest accuracy uses the most recent attempt. Empty-set matches, reference failures and changing data are unscored; review coverage and full-suite passes separately. The comparison checks structured result values, not the full natural-language answer, and matching results on small data do not prove SQL equivalence.</p>
       </div>
       <div className="card">
         <h2>Category results</h2>
@@ -130,6 +145,7 @@ export default function Benchmark() {
             {!r && <button disabled={running} onClick={() => void run([c], false)}>Run question</button>}
             {r && <>
               <p>{r.reason}</p>
+              <p className="small muted">Attempts: {(attempts[c.id] ?? []).map(a => a.status).join(' → ')}</p>
               <p className="small">Route: {r.route ?? '—'} · Language: {r.language ?? '—'}</p>
               {r.answer && <p className="benchmark-answer">{r.answer}</p>}
               {r.resolved_question && <p><b>Resolved question:</b> {r.resolved_question}</p>}
