@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, field_validator
 from app.semantic_layer.definitions import DEFINITIONS
 from app.semantic_layer.metrics import MetricId, METRICS, confirmed_metric
 from app.text_to_sql.linking import LinkedSchema, _join_path
+from app.text_to_sql.symbolic import QueryContract, CONTRACT_INSTRUCTIONS
 
 class Selection(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -18,6 +19,7 @@ class Selection(BaseModel):
     needs_clarification: bool = False
     clarification: str | None = None
     simple_metric: MetricId | None = None
+    query_contract: dict | None = None
 
     @field_validator("simple_metric", mode="before")
     @classmethod
@@ -71,8 +73,11 @@ SYSTEM = (
 )
 
 def selection_messages(question, metadata, definitions, correction=None, *, original_question=None,
-                       data_intent=None, previous_questions=None, response_language="English", previous_clarification=None):
-    return [{"role": "system", "content": SYSTEM},
+                       data_intent=None, previous_questions=None, response_language="English", previous_clarification=None, symbolic_enabled=False):
+    system = SYSTEM
+    if symbolic_enabled:
+        system += "\n" + CONTRACT_INSTRUCTIONS + "\nQueryContract JSON schema: " + json.dumps(QueryContract.model_json_schema(), ensure_ascii=False)
+    return [{"role": "system", "content": system},
             {"role": "user", "content": json.dumps({"question": question, "authorized_catalog": metadata,
                  "business_definitions": definitions, "previous_validation_error": correction,
                  "original_question": original_question or question, "advisory_intent": data_intent or {},

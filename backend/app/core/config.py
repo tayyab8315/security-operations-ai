@@ -80,6 +80,7 @@ class Settings(BaseSettings):
     routing_scope_review_enabled: bool = True
     sql_independent_planning_enabled: bool = False
     sql_candidate_count: int = Field(default=1, ge=1, le=3)
+    sql_symbolic_enabled: bool = True  # supported contracts compile deterministically
     # Per-task overrides; empty string means "use gemini_model".
     gemini_model_routing: str = ""
     gemini_model_planning: str = ""

@@ -1,0 +1,326 @@
+"""Restricted, compositional query contracts and deterministic SQL compilation.
+
+No question matching, arbitrary SQL fragments or model-selected join predicates.
+All identifiers resolve against an authorized catalog. Each related aggregate
+uses its own correlated subquery to preserve the root grain. Unsupported
+operations belong to the existing dynamic generator, not a guessed rewrite.
+The contract remains model-derived; an independent semantic review is mandatory
+before executing compiled SQL.
+"""
+from __future__ import annotations
+
+import math
+import re
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
+from sqlglot import exp
+
+from app.semantic_layer.definitions import SYNTHETIC_STATUS_COLUMNS, STATUS_VOCABULARIES
+from app.semantic_layer.metrics import METRICS
+from app.text_to_sql.plan import PlanAndSQL, QueryPlan
+
+Scalar = StrictInt | StrictFloat | StrictStr
+Operator = Literal["eq", "ne", "lt", "le", "gt", "ge", "in", "not_in", "is_null", "not_null"]
+Aggregate = Literal["count", "sum", "avg", "min", "max"]
+
+
+class StrictModel(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Person(StrictModel):
+    kind: Literal["guard", "employee"]
+    employment: Literal["any", "employed", "former"] = "any"
+
+
+class Column(StrictModel):
+    step: int = Field(default=0, ge=0, le=6)
+    name: str
+
+
+class Predicate(StrictModel):
+    column: Column
+    operator: Operator
+    value: Scalar | list[Scalar] | None = None
+
+
+class Step(StrictModel):
+    table: str
+    # Which table owns the declared FK? Select the complete FK column group.
+    foreign_key_side: Literal["previous", "next"]
+    foreign_key_columns: list[str] = Field(default_factory=list, max_length=8)
+    person: Person | None = None
+
+
+class Relation(StrictModel):
+    steps: list[Step] = Field(min_length=1, max_length=6)
+    filters: list[Predicate] = Field(default_factory=list, max_length=24)
+
+
+class Existence(StrictModel):
+    relation: Relation
+    negated: StrictBool = False
+
+
+class Output(StrictModel):
+    alias: str
+    operation: Literal["column", "count", "sum", "avg", "min", "max"]
+    column: Column | None = None
+    relation: Relation | None = None
+    distinct: StrictBool = False
+    zero_if_empty: StrictBool = False
+    round_digits: int | None = Field(default=None, ge=0, le=6)
+
+
+class QueryContract(StrictModel):
+    root: str
+    person: Person | None = None
+    mode: Literal["root_rows", "root_aggregate"]
+    filters: list[Predicate] = Field(default_factory=list, max_length=24)
+    existence: list[Existence] = Field(default_factory=list, max_length=12)
+    outputs: list[Output] = Field(min_length=1, max_length=20)
+
+
+class UnsupportedContract(ValueError):
+    pass
+
+
+def identifier(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,63}", value):
+        raise UnsupportedContract("Invalid SQL identifier")
+    return value
+
+
+def literal(value):
+    if isinstance(value, bool) or value is None:
+        raise UnsupportedContract("Use explicit null predicates")
+    if isinstance(value, (int, float)):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise UnsupportedContract("Invalid numeric literal")
+        return str(value)
+    if isinstance(value, str) and len(value) <= 500 and not any(ord(ch) < 32 or ch == "\\" for ch in value):
+        # Only SQLGlot literal nodes, not interpolated SQL fragments.
+        return exp.Literal.string(value).sql(dialect="mysql")
+    raise UnsupportedContract("Unsupported literal")
+
+
+class Compiler:
+    def __init__(self, catalog, view):
+        self.catalog = catalog
+        self.view = view
+        self.tables = set()
+
+    def table(self, name):
+        identifier(name)
+        if name not in self.view or not self.catalog.table(name):
+            raise UnsupportedContract("Table outside selected authorized schema")
+        self.tables.add(name)
+        return name
+
+    def column(self, names, aliases, column):
+        if column.step >= len(names):
+            raise UnsupportedContract("Column step outside path")
+        name = identifier(column.name)
+        table = names[column.step]
+        if name not in {c["name"] for c in self.view[table]["columns"]}:
+            raise UnsupportedContract("Column outside selected authorized schema")
+        if table + "." + name in SYNTHETIC_STATUS_COLUMNS:
+            raise UnsupportedContract("Synthetic status has no confirmed meaning")
+        return aliases[column.step] + "." + name
+
+    def person_filters(self, names, aliases, index, person):
+        if person is None:
+            return []
+        if names[index] != "users":
+            raise UnsupportedContract("Person semantics require users table")
+        result = []
+        if person.kind == "guard":
+            result.append(self.column(names, aliases, Column(step=index, name="role_id")) + " = " +
+                          literal(METRICS["active_guard_count"]["filters"]["role_id"]))
+        if person.employment != "any":
+            result.append(self.column(names, aliases, Column(step=index, name="status")) + " = " +
+                          literal(METRICS["active_employee_count"]["filters"]["status"] if person.employment == "employed" else 0))
+        return result
+
+    def predicate(self, names, aliases, predicate, *, related=False):
+        col = predicate.column
+        if related and col.step == 0:
+            raise UnsupportedContract("Relation filters must constrain related rows, not root")
+        ref = self.column(names, aliases, col)
+        op, value = predicate.operator, predicate.value
+        if op in ("is_null", "not_null"):
+            if value is not None:
+                raise UnsupportedContract("NULL operators take no value")
+            return ref + (" IS NULL" if op == "is_null" else " IS NOT NULL")
+        if op in ("in", "not_in"):
+            if not isinstance(value, list) or not value or len(value) > 40:
+                raise UnsupportedContract("IN requires a bounded nonempty value list")
+            vals = value
+        else:
+            if value is None or isinstance(value, list):
+                raise UnsupportedContract("Comparison requires one scalar")
+            vals = [value]
+        vocabulary = STATUS_VOCABULARIES.get(names[col.step] + "." + col.name)
+        # Observed inferred values are not exhaustive; only confirmed
+        # mappings constrain values deterministically.
+        if vocabulary and vocabulary["provenance"] == "CONFIRMED" and any(v not in vocabulary["values"] for v in vals):
+            raise UnsupportedContract("Value outside confirmed vocabulary")
+        if op in ("in", "not_in"):
+            return ref + (" IN (" if op == "in" else " NOT IN (") + ", ".join(literal(v) for v in vals) + ")"
+        operators = {"eq": "=", "ne": "<>", "lt": "<", "le": "<=", "gt": ">", "ge": ">="}
+        return ref + " " + operators[op] + " " + literal(value)
+
+    def relationship(self, names, aliases, index, step):
+        left, right = names[index-1:index+1]
+        owner, target = (left, right) if step.foreign_key_side == "previous" else (right, left)
+        info = self.catalog.table(owner)
+        groups = info.foreign_key_groups or [[fk] for fk in info.foreign_keys]
+        candidates = [group for group in groups if all(fk["referenced_table"] == target for fk in group)]
+        if step.foreign_key_columns:
+            requested = set(step.foreign_key_columns)
+            candidates = [group for group in candidates if {fk["column"] for fk in group} == requested]
+        if len(candidates) != 1:
+            raise UnsupportedContract("Ambiguous or undeclared relationship")
+        pairs = []
+        source_idx, dest_idx = (index-1, index) if step.foreign_key_side == "previous" else (index, index-1)
+        for fk in candidates[0]:
+            a = self.column(names, aliases, Column(step=source_idx, name=fk["column"]))
+            b = self.column(names, aliases, Column(step=dest_idx, name=fk["referenced_column"]))
+            pairs.append(a + " = " + b)
+        return " AND ".join(pairs)
+
+    def relation(self, root, relation):
+        names = [root] + [self.table(step.table) for step in relation.steps]
+        if len(set(names)) != len(names):
+            raise UnsupportedContract("Repeated physical table paths require dynamic SQL")
+        aliases = ["r"] + [f"p{i}" for i in range(1, len(names))]
+        conditions = []
+        sources = ""
+        for i, step in enumerate(relation.steps, 1):
+            on = self.relationship(names, aliases, i, step)
+            if i == 1:
+                sources = f" FROM {names[i]} {aliases[i]}"
+                conditions.append(on)
+            else:
+                sources += f" JOIN {names[i]} {aliases[i]} ON {on}"
+            conditions.extend(self.person_filters(names, aliases, i, step.person))
+        conditions.extend(self.predicate(names, aliases, pred, related=True) for pred in relation.filters)
+        return names, aliases, sources + " WHERE " + " AND ".join(conditions)
+
+    def aggregate(self, names, aliases, output):
+        op = output.operation
+        if op not in ("count", "sum", "avg", "min", "max"):
+            raise UnsupportedContract("Expected aggregate operation")
+        if output.column is None:
+            if op != "count" or output.distinct:
+                raise UnsupportedContract("Aggregate requires a column")
+            value = "*"
+        else:
+            value = self.column(names, aliases, output.column)
+        if output.distinct and op != "count":
+            raise UnsupportedContract("Only COUNT supports DISTINCT in this contract")
+        return op.upper() + "(" + ("DISTINCT " if output.distinct else "") + value + ")"
+
+    def output(self, contract, output):
+        alias = identifier(output.alias)
+        if output.operation == "column":
+            if contract.mode != "root_rows" or output.column is None or output.relation is not None or output.distinct or output.zero_if_empty or output.round_digits is not None:
+                raise UnsupportedContract("Invalid root projection")
+            expr = self.column([contract.root], ["r"], output.column)
+        elif output.relation is not None:
+            if contract.mode != "root_rows":
+                raise UnsupportedContract("Related scalar aggregate requires root-row mode")
+            names, aliases, tail = self.relation(contract.root, output.relation)
+            if output.column is not None and output.column.step == 0:
+                raise UnsupportedContract("Do not aggregate root values over related rows")
+            # A numeric measure must be reached through child edges, followed
+            # only by parent lookups. Otherwise duplication cannot be excluded.
+            if output.operation in ("sum", "avg"):
+                if output.column is None:
+                    raise UnsupportedContract("Numeric measure needs a column")
+                at = output.column.step
+                if any(s.foreign_key_side != "next" for s in output.relation.steps[:at]) or any(
+                    s.foreign_key_side != "previous" for s in output.relation.steps[at:]
+                ):
+                    raise UnsupportedContract("Potential measure fan-out; use dynamic preaggregation")
+            if output.operation == "count" and not output.distinct:
+                # A COUNT of an earlier key can also multiply across child joins.
+                at = output.column.step if output.column is not None else len(output.relation.steps)
+                if any(s.foreign_key_side != "next" for s in output.relation.steps[:at]) or any(
+                    s.foreign_key_side != "previous" for s in output.relation.steps[at:]
+                ):
+                    raise UnsupportedContract("Potential count fan-out; use distinct entity key")
+            expr = "(SELECT " + self.aggregate(names, aliases, output) + tail + ")"
+        else:
+            if contract.mode != "root_aggregate":
+                raise UnsupportedContract("Root aggregate mixed with root projections")
+            expr = self.aggregate([contract.root], ["r"], output)
+        if output.round_digits is not None:
+            expr = f"ROUND({expr}, {output.round_digits})"
+        if output.zero_if_empty:
+            expr = f"COALESCE({expr}, 0)"
+        return expr + " AS " + alias
+
+    def compile(self, contract):
+        root = self.table(contract.root)
+        aliases = [o.alias.casefold() for o in contract.outputs]
+        if len(aliases) != len(set(aliases)):
+            raise UnsupportedContract("Duplicate output aliases")
+        conditions = self.person_filters([root], ["r"], 0, contract.person)
+        conditions.extend(self.predicate([root], ["r"], pred) for pred in contract.filters)
+        for exists in contract.existence:
+            _, _, tail = self.relation(root, exists.relation)
+            conditions.append(("NOT EXISTS" if exists.negated else "EXISTS") + " (SELECT 1" + tail + ")")
+        outputs = [self.output(contract, o) for o in contract.outputs]
+        sql = "SELECT " + ", ".join(outputs) + " FROM " + root + " r"
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
+        plan = QueryPlan(intent="list" if contract.mode == "root_rows" else "aggregate",
+                         tables=sorted(self.tables), expected_columns=[o.alias for o in contract.outputs])
+        return PlanAndSQL(plan=plan, sql=sql)
+
+
+def compile_contract(contract, catalog, view):
+    return Compiler(catalog, view).compile(QueryContract.model_validate(contract))
+
+
+def compile_confirmed_metric(metric, catalog, view):
+    """Use confirmed business rules, not exact user-question templates."""
+    definition = METRICS[metric]
+    compiler = Compiler(catalog, view)
+    for table in definition["required_tables"]:
+        compiler.table(table)
+    conditions = []
+    for col, value in definition["filters"].items():
+        conditions.append(compiler.column(["users"], ["u"], Column(name=col)) + " = " + literal(value))
+    projection = "COUNT(*)"
+    source = "users u"
+    if definition.get("assignment_filters"):
+        names, aliases = ["users", "shift_assignments"], ["u", "sa"]
+        on = compiler.relationship(names, aliases, 1, Step(table="shift_assignments", foreign_key_side="next", foreign_key_columns=["user_id"]))
+        source += " JOIN shift_assignments sa ON " + on
+        for col, value in definition["assignment_filters"].items():
+            conditions.append(compiler.column(names, aliases, Column(step=1, name=col)) + " = " + literal(value))
+        projection = "COUNT(DISTINCT u.user_id)"
+    alias = identifier(metric)
+    return PlanAndSQL(plan=QueryPlan(intent="count", tables=sorted(compiler.tables), expected_columns=[alias]),
+                      sql=f"SELECT {projection} AS {alias} FROM {source} WHERE " + " AND ".join(conditions))
+
+
+CONTRACT_INSTRUCTIONS = (
+    "For queries fully expressible in the restricted QueryContract schema, include query_contract. "
+    "It is a formal description, NOT SQL. Use root_rows for one row per root entity (including independent "
+    "related aggregates and existence or absence tests). Use root_aggregate for scalar aggregates of root rows. "
+    "A column step of 0 refers to root; steps 1..N refer to successive related tables. "
+    "Every relationship step names its exact table and the side owning the declared foreign key "
+    "(previous or next), and all FK columns if ambiguous. Relation filters constrain related rows only. "
+    "Use Person(kind=guard, employment=any/employed/former) wherever a users row must represent a guard; "
+    "use employee for employee state. For deployed guards include explicit assignment status deployed "
+    "and the guard's employed state. Preserve zero related counts via correlated aggregation. "
+    "Include exactly the requested output fields in requested order. Never add a filter or join "
+    "not required by the question or approved business definition. If ANY requested operation cannot be "
+    "expressed (e.g. group by non-root attributes, ranking, arithmetic across metrics, OR, complex comparisons, "
+    "window functions, ordering, limit, ambiguous joins), set query_contract=null rather than omit it. "
+    "For a known unrestricted simple_metric, query_contract may be null. "
+)
