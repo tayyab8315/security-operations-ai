@@ -30,6 +30,30 @@ export interface ChatResponse {
   usage: { workflow_llm_calls: number; engine_llm_calls: number }
 }
 
+export interface BenchmarkCase {
+  id: string
+  category: string
+  question: string
+}
+export interface BenchmarkResult {
+  id: string
+  status: 'passed' | 'failed' | 'reference_error' | 'data_changed' | 'inconclusive'
+  reason: string
+  elapsed_ms: number
+  expected?: DataRow[]
+  actual?: DataRow[]
+  answer?: string
+  route?: string
+  language?: string
+  resolved_question?: string
+  reference_sql?: string
+  generated_sql?: string
+  usage?: ChatResponse['usage']
+  verification?: Record<string, unknown>
+  query_details?: Record<string, unknown>
+  conversation_id?: number
+}
+
 export interface Conversation {
   id: number
   title: string
@@ -149,6 +173,10 @@ export const api = {
     return body
   },
   me: () => request<Me>('/api/auth/me'),
+
+  benchmarkCases: () => request<{ cases: BenchmarkCase[] }>('/api/benchmark/cases'),
+  benchmarkRun: (id: string) => request<BenchmarkResult>(
+    '/api/benchmark/cases/' + encodeURIComponent(id) + '/run', { method: 'POST' }),
 
   listConversations: () =>
     request<{ conversations: Conversation[] }>('/api/chat/conversations'),

@@ -232,3 +232,17 @@ table.data th { background: var(--panel-2); font-weight: 600; }
 .assistant-text code { font-size: 0.9em; }
 
 .badge.out_of_scope, .badge.company_writing { background: var(--badge-general); }
+
+/* Admin benchmark */
+.benchmark-page h1 { font-size: 1.5rem; margin: 0 0 .5rem; }
+.benchmark-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(125px,1fr)); gap: .65rem; margin-top: 1rem; }
+.benchmark-stats > div { border: 1px solid var(--border); border-radius: 8px; padding: .7rem; }
+.benchmark-stats strong { display: block; font-size: 1.45rem; }
+.benchmark-case { border-top: 1px solid var(--border); padding: .75rem 0; }
+.benchmark-case summary { cursor: pointer; overflow-wrap: anywhere; }
+.benchmark-status { color: var(--muted); font-size: .8rem; font-weight: 600; text-transform: uppercase; }
+.benchmark-status.passed { color: var(--ok); }
+.benchmark-status.failed { color: var(--danger); }
+.benchmark-case pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--panel-2); padding: .65rem; border-radius: 6px; font-size: .8rem; }
+.benchmark-case h3 { font-size: .95rem; }
+.benchmark-answer { white-space: pre-wrap; overflow-wrap: anywhere; }

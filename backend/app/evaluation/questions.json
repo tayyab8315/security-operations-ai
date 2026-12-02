@@ -1,0 +1,602 @@
+[
+  {
+    "id": "q001",
+    "category": "Workforce and roles",
+    "question": "For every role, including roles with no users, return role code, total user count, count still employed, and count who have left, in that column order.",
+    "reference_sql": "SELECT r.role_code AS role_code, COUNT(u.user_id) AS total_users, COUNT(CASE WHEN u.status=1 THEN 1 END) AS active_users, COUNT(CASE WHEN u.status=0 THEN 1 END) AS former_users FROM roles r LEFT JOIN users u ON u.role_id=r.role_id GROUP BY r.role_id,r.role_code"
+  },
+  {
+    "id": "q002",
+    "category": "Workforce and roles",
+    "question": "For each employment stage among still-employed users, show stage, number of users and number of guards, in that order.",
+    "reference_sql": "SELECT employment_status AS employment_stage, COUNT(*) AS users_count, COUNT(CASE WHEN role_id=3 THEN 1 END) AS guard_count FROM users WHERE status=1 GROUP BY employment_status"
+  },
+  {
+    "id": "q003",
+    "category": "Workforce and roles",
+    "question": "Which currently employed guards have no assignment record at all? Return user ID and name.",
+    "reference_sql": "SELECT u.user_id,u.name FROM users u WHERE u.role_id=3 AND u.status=1 AND NOT EXISTS (SELECT 1 FROM shift_assignments sa WHERE sa.user_id=u.user_id)"
+  },
+  {
+    "id": "q004",
+    "category": "Workforce and roles",
+    "question": "For each active guard, show user ID, name, number of historical assignment records and number of distinct assigned shifts, including zero counts.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(sa.shift_assignment_id) AS assignments,COUNT(DISTINCT sa.shift_id) AS shifts FROM users u LEFT JOIN shift_assignments sa ON sa.user_id=u.user_id WHERE u.status=1 AND u.role_id=3 GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q005",
+    "category": "Workforce and roles",
+    "question": "List employed users paid above the average hourly pay rate of all employed users. Return user ID, name and hourly pay rate; ignore NULL rates in the average.",
+    "reference_sql": "SELECT u.user_id,u.name,u.pay_rate_per_hour FROM users u WHERE u.status=1 AND u.pay_rate_per_hour>(SELECT AVG(x.pay_rate_per_hour) FROM users x WHERE x.status=1)"
+  },
+  {
+    "id": "q006",
+    "category": "Workforce and roles",
+    "question": "For every manager referenced by at least one user, return manager ID, manager name, total direct reports and employed direct reports.",
+    "reference_sql": "SELECT m.user_id,m.name,COUNT(u.user_id) AS reports,COUNT(CASE WHEN u.status=1 THEN 1 END) AS employed_reports FROM users m JOIN users u ON u.reports_to_user_id=m.user_id GROUP BY m.user_id,m.name"
+  },
+  {
+    "id": "q007",
+    "category": "Workforce and roles",
+    "question": "Show every role code and the percentage of its users who are still employed, rounded to two decimals. A role with no users should have NULL percentage.",
+    "reference_sql": "SELECT r.role_code,ROUND(100.0*COUNT(CASE WHEN u.status=1 THEN 1 END)/NULLIF(COUNT(u.user_id),0),2) AS active_pct FROM roles r LEFT JOIN users u ON u.role_id=r.role_id GROUP BY r.role_id,r.role_code"
+  },
+  {
+    "id": "q008",
+    "category": "Workforce and roles",
+    "question": "For every vendor, show vendor ID, vendor name, employed guard count and former guard count, including vendors with none.",
+    "reference_sql": "SELECT v.vendor_id,v.name,COUNT(CASE WHEN u.status=1 THEN 1 END) AS active_guards,COUNT(CASE WHEN u.status=0 THEN 1 END) AS former_guards FROM vendors v LEFT JOIN users u ON u.vendor_id=v.vendor_id AND u.role_id=3 GROUP BY v.vendor_id,v.name"
+  },
+  {
+    "id": "q009",
+    "category": "Workforce and roles",
+    "question": "How many distinct employed guards are on probation and have no deployed assignment record? Return only the count, without a shift date restriction.",
+    "reference_sql": "SELECT COUNT(*) AS n FROM users u WHERE u.role_id=3 AND u.status=1 AND u.employment_status='probation' AND NOT EXISTS (SELECT 1 FROM shift_assignments sa WHERE sa.user_id=u.user_id AND sa.status='deployed')"
+  },
+  {
+    "id": "q010",
+    "category": "Workforce and roles",
+    "question": "List all former guards with at least one recorded assignment. Return user ID, name and distinct assigned shift count.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(DISTINCT sa.shift_id) AS shifts FROM users u JOIN shift_assignments sa ON sa.user_id=u.user_id WHERE u.role_id=3 AND u.status=0 GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q011",
+    "category": "Shifts and deployment",
+    "question": "For every shift return shift ID, name, required headcount, and distinct deployed guards who are still employed, including zero deployed counts. Ignore shift dates.",
+    "reference_sql": "SELECT sh.shift_id,sh.name,sh.required_headcount,COALESCE(d.n,0) AS deployed FROM shifts sh LEFT JOIN (SELECT sa.shift_id,COUNT(DISTINCT sa.user_id) AS n FROM shift_assignments sa JOIN users u ON u.user_id=sa.user_id AND u.role_id=3 AND u.status=1 WHERE sa.status='deployed' GROUP BY sa.shift_id) d ON d.shift_id=sh.shift_id"
+  },
+  {
+    "id": "q012",
+    "category": "Shifts and deployment",
+    "question": "Return shift ID, shift name and remaining vacancies for each shift whose required headcount exceeds its distinct still-employed deployed guard count. Define vacancies as required headcount minus that count, without a date filter.",
+    "reference_sql": "SELECT sh.shift_id,sh.name,sh.required_headcount-COALESCE(d.n,0) AS vacancies FROM shifts sh LEFT JOIN (SELECT sa.shift_id,COUNT(DISTINCT sa.user_id) AS n FROM shift_assignments sa JOIN users u ON u.user_id=sa.user_id AND u.role_id=3 AND u.status=1 WHERE sa.status='deployed' GROUP BY sa.shift_id) d ON d.shift_id=sh.shift_id WHERE sh.required_headcount>COALESCE(d.n,0)"
+  },
+  {
+    "id": "q013",
+    "category": "Shifts and deployment",
+    "question": "List shifts that have assignment records but no still-employed deployed guard. Return shift ID and shift name, with no date restriction.",
+    "reference_sql": "SELECT sh.shift_id,sh.name FROM shifts sh WHERE EXISTS (SELECT 1 FROM shift_assignments sa WHERE sa.shift_id=sh.shift_id) AND NOT EXISTS (SELECT 1 FROM shift_assignments sa JOIN users u ON u.user_id=sa.user_id WHERE sa.shift_id=sh.shift_id AND sa.status='deployed' AND u.status=1 AND u.role_id=3)"
+  },
+  {
+    "id": "q014",
+    "category": "Shifts and deployment",
+    "question": "Show published, active shifts explicitly accepting bids, without any date restriction. Return shift ID, shift name, site name and required headcount.",
+    "reference_sql": "SELECT sh.shift_id,sh.name AS shift_name,s.name AS site_name,sh.required_headcount FROM shifts sh JOIN sites s ON s.site_id=sh.site_id WHERE sh.publish_status='published' AND sh.status=1 AND sh.accepting_bids=1"
+  },
+  {
+    "id": "q015",
+    "category": "Shifts and deployment",
+    "question": "How many published active shifts have remaining vacancies, where vacancies mean required headcount minus distinct employed guards with deployed assignments? Return only the count; ignore dates.",
+    "reference_sql": "SELECT COUNT(*) AS n FROM shifts sh LEFT JOIN (SELECT sa.shift_id,COUNT(DISTINCT sa.user_id) AS n FROM shift_assignments sa JOIN users u ON u.user_id=sa.user_id AND u.role_id=3 AND u.status=1 WHERE sa.status='deployed' GROUP BY sa.shift_id) d ON d.shift_id=sh.shift_id WHERE sh.status=1 AND sh.publish_status='published' AND sh.required_headcount>COALESCE(d.n,0)"
+  },
+  {
+    "id": "q016",
+    "category": "Shifts and deployment",
+    "question": "For every site, return site ID, name and sum of required shift headcount for active shifts only; include sites without active shifts with zero.",
+    "reference_sql": "SELECT s.site_id,s.name,COALESCE(SUM(sh.required_headcount),0) AS headcount FROM sites s LEFT JOIN shifts sh ON sh.site_id=s.site_id AND sh.status=1 GROUP BY s.site_id,s.name"
+  },
+  {
+    "id": "q017",
+    "category": "Shifts and deployment",
+    "question": "Find guards who have been assigned to shifts at more than one distinct site, irrespective of employment or assignment status. Return guard ID, name, distinct site count.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(DISTINCT sh.site_id) AS site_count FROM users u JOIN shift_assignments sa ON sa.user_id=u.user_id JOIN shifts sh ON sh.shift_id=sa.shift_id WHERE u.role_id=3 GROUP BY u.user_id,u.name HAVING COUNT(DISTINCT sh.site_id)>1"
+  },
+  {
+    "id": "q018",
+    "category": "Shifts and deployment",
+    "question": "For each customer show customer ID, name and count of distinct employed deployed guards across all its sites and shifts, including zero. Do not restrict by date.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(DISTINCT u.user_id) AS deployed_guards FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id LEFT JOIN shifts sh ON sh.site_id=s.site_id LEFT JOIN shift_assignments sa ON sa.shift_id=sh.shift_id AND sa.status='deployed' LEFT JOIN users u ON u.user_id=sa.user_id AND u.role_id=3 AND u.status=1 GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q019",
+    "category": "Shifts and deployment",
+    "question": "List all shifts with planned working minutes after subtracting break minutes from the difference between starts_at and ends_at. Return shift ID, name and net planned minutes.",
+    "reference_sql": "SELECT shift_id,name,TIMESTAMPDIFF(MINUTE,starts_at,ends_at)-break_minutes AS net_minutes FROM shifts"
+  },
+  {
+    "id": "q020",
+    "category": "Shifts and deployment",
+    "question": "Show vendor ID, vendor name and number of active shifts for every vendor including vendors with zero active shifts.",
+    "reference_sql": "SELECT v.vendor_id,v.name,COUNT(sh.shift_id) AS active_shifts FROM vendors v LEFT JOIN shifts sh ON sh.vendor_id=v.vendor_id AND sh.status=1 GROUP BY v.vendor_id,v.name"
+  },
+  {
+    "id": "q021",
+    "category": "Customer and site coverage",
+    "question": "Return each customer's ID, name, distinct site count, distinct shift count and total required shift headcount. Include customers without sites or shifts; use zero for absent headcount.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(DISTINCT s.site_id) AS sites,COUNT(DISTINCT sh.shift_id) AS shifts,COALESCE(SUM(sh.required_headcount),0) AS headcount FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id LEFT JOIN shifts sh ON sh.site_id=s.site_id GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q022",
+    "category": "Customer and site coverage",
+    "question": "Which active customers have no site records? Return customer ID and customer name.",
+    "reference_sql": "SELECT c.customer_id,c.name FROM customers c WHERE c.status=1 AND NOT EXISTS (SELECT 1 FROM sites s WHERE s.customer_id=c.customer_id)"
+  },
+  {
+    "id": "q023",
+    "category": "Customer and site coverage",
+    "question": "Show each site ID, site name and customer name where no employed guard has a deployed assignment on any shift at that site; ignore dates.",
+    "reference_sql": "SELECT s.site_id,s.name AS site_name,c.name AS customer_name FROM sites s JOIN customers c ON c.customer_id=s.customer_id WHERE NOT EXISTS (SELECT 1 FROM shifts sh JOIN shift_assignments sa ON sa.shift_id=sh.shift_id JOIN users u ON u.user_id=sa.user_id WHERE sh.site_id=s.site_id AND sa.status='deployed' AND u.role_id=3 AND u.status=1)"
+  },
+  {
+    "id": "q024",
+    "category": "Customer and site coverage",
+    "question": "For every customer, return customer ID, name and average hourly charge rate of its sites rounded to two decimals, retaining NULL if it has no priced sites.",
+    "reference_sql": "SELECT c.customer_id,c.name,ROUND(AVG(s.charge_rate_per_hour),2) AS avg_rate FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q025",
+    "category": "Customer and site coverage",
+    "question": "List site ID, site name and customer name for sites whose hourly charge rate exceeds their own customer's hourly charge rate.",
+    "reference_sql": "SELECT s.site_id,s.name AS site_name,c.name AS customer_name FROM sites s JOIN customers c ON c.customer_id=s.customer_id WHERE s.charge_rate_per_hour>c.charge_rate_per_hour"
+  },
+  {
+    "id": "q026",
+    "category": "Customer and site coverage",
+    "question": "For every customer, show customer ID, name, number of tracking-enabled sites (tracking_enabled=1), and number of all sites.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(CASE WHEN s.tracking_enabled=1 THEN 1 END) AS tracking_sites,COUNT(s.site_id) AS all_sites FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q027",
+    "category": "Customer and site coverage",
+    "question": "Return site ID, site name and number of shifts for sites with no active shifts, counting all shift records even inactive ones.",
+    "reference_sql": "SELECT s.site_id,s.name,COUNT(sh.shift_id) AS all_shifts FROM sites s LEFT JOIN shifts sh ON sh.site_id=s.site_id GROUP BY s.site_id,s.name HAVING COUNT(CASE WHEN sh.status=1 THEN 1 END)=0"
+  },
+  {
+    "id": "q028",
+    "category": "Customer and site coverage",
+    "question": "Show all customers tied for the greatest number of sites, including zero-site customers in the comparison. Return customer ID, name and site count.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(s.site_id) AS site_count FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id GROUP BY c.customer_id,c.name HAVING COUNT(s.site_id) >= ALL (SELECT COUNT(s2.site_id) FROM customers c2 LEFT JOIN sites s2 ON s2.customer_id=c2.customer_id GROUP BY c2.customer_id)"
+  },
+  {
+    "id": "q029",
+    "category": "Customer and site coverage",
+    "question": "For each active customer, return customer ID, name and number of distinct sites having at least one published active shift.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(DISTINCT CASE WHEN sh.shift_id IS NOT NULL THEN s.site_id END) AS site_count FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id LEFT JOIN shifts sh ON sh.site_id=s.site_id AND sh.status=1 AND sh.publish_status='published' WHERE c.status=1 GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q030",
+    "category": "Customer and site coverage",
+    "question": "Return customer ID, name and total number of asset records at its sites, including customers without assets.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(a.asset_id) AS assets FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id LEFT JOIN assets a ON a.site_id=s.site_id GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q031",
+    "category": "Attendance and time",
+    "question": "For every employed guard, show user ID, name, number of attendance records in October 2026, and number approved. Include zero records.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(a.attendance_record_id) AS attendance_count,COUNT(CASE WHEN a.status='approved' THEN 1 END) AS approved_count FROM users u LEFT JOIN attendance_records a ON a.user_id=u.user_id AND a.work_date>='2026-10-01' AND a.work_date<'2026-11-01' WHERE u.role_id=3 AND u.status=1 GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q032",
+    "category": "Attendance and time",
+    "question": "Return user ID, name and total clocked minutes for each user with completed attendance records in October 2026; count each attendance record and exclude NULL clock-in or clock-out.",
+    "reference_sql": "SELECT u.user_id,u.name,SUM(TIMESTAMPDIFF(MINUTE,a.clock_in_at,a.clock_out_at)) AS minutes FROM users u JOIN attendance_records a ON a.user_id=u.user_id WHERE a.work_date>='2026-10-01' AND a.work_date<'2026-11-01' AND a.clock_in_at IS NOT NULL AND a.clock_out_at IS NOT NULL GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q033",
+    "category": "Attendance and time",
+    "question": "For each site, return site ID, name, distinct users with approved attendance and total approved attendance records in October 2026, including zero counts.",
+    "reference_sql": "SELECT s.site_id,s.name,COUNT(DISTINCT a.user_id) AS users_count,COUNT(a.attendance_record_id) AS attendance_count FROM sites s LEFT JOIN attendance_records a ON a.site_id=s.site_id AND a.status='approved' AND a.work_date>='2026-10-01' AND a.work_date<'2026-11-01' GROUP BY s.site_id,s.name"
+  },
+  {
+    "id": "q034",
+    "category": "Attendance and time",
+    "question": "Which employed guards have no approved attendance record in October 2026? Return user ID and name.",
+    "reference_sql": "SELECT u.user_id,u.name FROM users u WHERE u.role_id=3 AND u.status=1 AND NOT EXISTS (SELECT 1 FROM attendance_records a WHERE a.user_id=u.user_id AND a.status='approved' AND a.work_date>='2026-10-01' AND a.work_date<'2026-11-01')"
+  },
+  {
+    "id": "q035",
+    "category": "Attendance and time",
+    "question": "Return attendance record ID, employee name, shift name and minutes after planned shift start for attendance records where clock-in is later than the linked shift starts_at.",
+    "reference_sql": "SELECT a.attendance_record_id,u.name AS employee_name,sh.name AS shift_name,TIMESTAMPDIFF(MINUTE,sh.starts_at,a.clock_in_at) AS late_minutes FROM attendance_records a JOIN users u ON u.user_id=a.user_id JOIN shifts sh ON sh.shift_id=a.shift_id WHERE a.clock_in_at>sh.starts_at"
+  },
+  {
+    "id": "q036",
+    "category": "Attendance and time",
+    "question": "For each customer, show ID, name and number of attendance records with a clock-in but missing clock-out at its sites, including zero counts.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(a.attendance_record_id) AS incomplete FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id LEFT JOIN attendance_records a ON a.site_id=s.site_id AND a.clock_in_at IS NOT NULL AND a.clock_out_at IS NULL GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q037",
+    "category": "Attendance and time",
+    "question": "Return each work date in October 2026 with at least one attendance record, its total records and percentage approved rounded to two decimal places.",
+    "reference_sql": "SELECT work_date,COUNT(*) AS total_records,ROUND(100.0*COUNT(CASE WHEN status='approved' THEN 1 END)/COUNT(*),2) AS approved_pct FROM attendance_records WHERE work_date>='2026-10-01' AND work_date<'2026-11-01' GROUP BY work_date"
+  },
+  {
+    "id": "q038",
+    "category": "Attendance and time",
+    "question": "Show user ID, name and count of distinct work dates with approved attendance for users with approved attendance on more than one date.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(DISTINCT a.work_date) AS days FROM users u JOIN attendance_records a ON a.user_id=u.user_id WHERE a.status='approved' GROUP BY u.user_id,u.name HAVING COUNT(DISTINCT a.work_date)>1"
+  },
+  {
+    "id": "q039",
+    "category": "Attendance and time",
+    "question": "For each shift return shift ID, name, number of attendance records and number of distinct guards recorded in attendance, including shifts with none. Count guards regardless of current employment.",
+    "reference_sql": "SELECT sh.shift_id,sh.name,COUNT(a.attendance_record_id) AS attendance_count,COUNT(DISTINCT u.user_id) AS guard_count FROM shifts sh LEFT JOIN attendance_records a ON a.shift_id=sh.shift_id LEFT JOIN users u ON u.user_id=a.user_id AND u.role_id=3 GROUP BY sh.shift_id,sh.name"
+  },
+  {
+    "id": "q040",
+    "category": "Attendance and time",
+    "question": "List employees who have attendance at more than one distinct site. Return user ID, name and distinct site count, excluding NULL sites from the count.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(DISTINCT a.site_id) AS sites FROM users u JOIN attendance_records a ON a.user_id=u.user_id GROUP BY u.user_id,u.name HAVING COUNT(DISTINCT a.site_id)>1"
+  },
+  {
+    "id": "q041",
+    "category": "Leave and HR",
+    "question": "For every leave type return its code, number of approved requests and total approved requested days. Include types without requests with zeros.",
+    "reference_sql": "SELECT lt.code,COUNT(lr.leave_request_id) AS requests,COALESCE(SUM(lr.days),0) AS days FROM leave_types lt LEFT JOIN leave_requests lr ON lr.leave_type_id=lt.leave_type_id AND lr.status='approved' GROUP BY lt.leave_type_id,lt.code"
+  },
+  {
+    "id": "q042",
+    "category": "Leave and HR",
+    "question": "For every employed guard show user ID, name and total annual leave balance for 2026, with zero when no annual balance row exists.",
+    "reference_sql": "SELECT u.user_id,u.name,COALESCE(SUM(CASE WHEN lt.code='annual' THEN lb.balance_days ELSE 0 END),0) AS balance FROM users u LEFT JOIN leave_balances lb ON lb.user_id=u.user_id AND lb.year=2026 LEFT JOIN leave_types lt ON lt.leave_type_id=lb.leave_type_id WHERE u.status=1 AND u.role_id=3 GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q043",
+    "category": "Leave and HR",
+    "question": "Return employee ID, name, leave type code and total pending requested days for each employee and leave type with pending requests.",
+    "reference_sql": "SELECT u.user_id,u.name,lt.code,SUM(lr.days) AS days FROM leave_requests lr JOIN users u ON u.user_id=lr.user_id JOIN leave_types lt ON lt.leave_type_id=lr.leave_type_id WHERE lr.status='pending' GROUP BY u.user_id,u.name,lt.leave_type_id,lt.code"
+  },
+  {
+    "id": "q044",
+    "category": "Leave and HR",
+    "question": "List employed users with no 2026 annual leave balance record. Return user ID and name.",
+    "reference_sql": "SELECT u.user_id,u.name FROM users u WHERE u.status=1 AND NOT EXISTS (SELECT 1 FROM leave_balances lb JOIN leave_types lt ON lt.leave_type_id=lb.leave_type_id WHERE lb.user_id=u.user_id AND lb.year=2026 AND lt.code='annual')"
+  },
+  {
+    "id": "q045",
+    "category": "Leave and HR",
+    "question": "Show user ID, name and annual leave balance for 2026 for employed users whose annual balance is below their leave type's annual allowance. Return one row per matching balance.",
+    "reference_sql": "SELECT u.user_id,u.name,lb.balance_days FROM leave_balances lb JOIN users u ON u.user_id=lb.user_id JOIN leave_types lt ON lt.leave_type_id=lb.leave_type_id WHERE u.status=1 AND lb.year=2026 AND lt.code='annual' AND lb.balance_days<lt.annual_allowance_days"
+  },
+  {
+    "id": "q046",
+    "category": "Leave and HR",
+    "question": "For each assigned current approver of pending leave requests, return approver ID, name and pending request count; exclude unassigned approvers.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(lr.leave_request_id) AS pending FROM users u JOIN leave_requests lr ON lr.current_approver_user_id=u.user_id WHERE lr.status='pending' GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q047",
+    "category": "Leave and HR",
+    "question": "Return each leave type code and average days per approved request rounded to two decimals; include leave types with none and show NULL average.",
+    "reference_sql": "SELECT lt.code,ROUND(AVG(lr.days),2) AS avg_days FROM leave_types lt LEFT JOIN leave_requests lr ON lr.leave_type_id=lt.leave_type_id AND lr.status='approved' GROUP BY lt.leave_type_id,lt.code"
+  },
+  {
+    "id": "q048",
+    "category": "Leave and HR",
+    "question": "Which employed users have at least one approved leave request and no pending leave request? Return user ID and name.",
+    "reference_sql": "SELECT u.user_id,u.name FROM users u WHERE u.status=1 AND EXISTS (SELECT 1 FROM leave_requests lr WHERE lr.user_id=u.user_id AND lr.status='approved') AND NOT EXISTS (SELECT 1 FROM leave_requests lr WHERE lr.user_id=u.user_id AND lr.status='pending')"
+  },
+  {
+    "id": "q049",
+    "category": "Leave and HR",
+    "question": "For every employed user return user ID, name, count of signed contracts and count of draft contracts; include users without contracts.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(CASE WHEN pc.status='signed' THEN 1 END) AS signed_count,COUNT(CASE WHEN pc.status='draft' THEN 1 END) AS draft_count FROM users u LEFT JOIN people_contracts pc ON pc.user_id=u.user_id WHERE u.status=1 GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q050",
+    "category": "Leave and HR",
+    "question": "List employed guards lacking any signed contract. Return user ID and name; do not infer contract validity dates.",
+    "reference_sql": "SELECT u.user_id,u.name FROM users u WHERE u.status=1 AND u.role_id=3 AND NOT EXISTS (SELECT 1 FROM people_contracts pc WHERE pc.user_id=u.user_id AND pc.status='signed')"
+  },
+  {
+    "id": "q051",
+    "category": "Invoice and billing",
+    "question": "For each customer and invoice currency with invoice runs, return customer ID, name, currency, invoice count, total invoiced and total amount paid.",
+    "reference_sql": "SELECT c.customer_id,c.name,ir.currency,COUNT(ir.invoice_run_id) AS invoice_count,SUM(ir.total_amount) AS billed,SUM(ir.amount_paid) AS paid FROM customers c JOIN invoice_runs ir ON ir.customer_id=c.customer_id GROUP BY c.customer_id,c.name,ir.currency"
+  },
+  {
+    "id": "q052",
+    "category": "Invoice and billing",
+    "question": "Return invoice code, currency and unpaid balance defined as total amount minus amount paid, only for runs whose balance is positive.",
+    "reference_sql": "SELECT invoice_code,currency,total_amount-amount_paid AS balance FROM invoice_runs WHERE total_amount>amount_paid"
+  },
+  {
+    "id": "q053",
+    "category": "Invoice and billing",
+    "question": "For each invoice run return invoice ID, invoice code, header total amount and sum of line totals, with zero for runs without lines.",
+    "reference_sql": "SELECT ir.invoice_run_id,ir.invoice_code,ir.total_amount,COALESCE(SUM(il.line_total),0) AS line_total FROM invoice_runs ir LEFT JOIN invoice_lines il ON il.invoice_run_id=ir.invoice_run_id GROUP BY ir.invoice_run_id,ir.invoice_code,ir.total_amount"
+  },
+  {
+    "id": "q054",
+    "category": "Invoice and billing",
+    "question": "List invoice run IDs and codes where the header total differs from the sum of line totals by more than 0.01, using zero for no lines.",
+    "reference_sql": "SELECT ir.invoice_run_id,ir.invoice_code FROM invoice_runs ir LEFT JOIN invoice_lines il ON il.invoice_run_id=ir.invoice_run_id GROUP BY ir.invoice_run_id,ir.invoice_code,ir.total_amount HAVING ABS(ir.total_amount-COALESCE(SUM(il.line_total),0))>0.01"
+  },
+  {
+    "id": "q055",
+    "category": "Invoice and billing",
+    "question": "For each site and invoice currency represented in invoice lines, show site ID, name, currency, sum of regular hours, sum of overtime hours and sum of line totals.",
+    "reference_sql": "SELECT s.site_id,s.name,ir.currency,SUM(il.regular_hours) AS regular_hours,SUM(il.ot_hours) AS overtime_hours,SUM(il.line_total) AS billed FROM sites s JOIN invoice_lines il ON il.site_id=s.site_id JOIN invoice_runs ir ON ir.invoice_run_id=il.invoice_run_id GROUP BY s.site_id,s.name,ir.currency"
+  },
+  {
+    "id": "q056",
+    "category": "Invoice and billing",
+    "question": "Show customer ID and name for all customers without any invoice run.",
+    "reference_sql": "SELECT c.customer_id,c.name FROM customers c WHERE NOT EXISTS (SELECT 1 FROM invoice_runs ir WHERE ir.customer_id=c.customer_id)"
+  },
+  {
+    "id": "q057",
+    "category": "Invoice and billing",
+    "question": "For each invoice currency return currency, total subtotal, total VAT and total invoiced amount, across all invoice runs.",
+    "reference_sql": "SELECT currency,SUM(subtotal) AS subtotal,SUM(vat_amount) AS vat,SUM(total_amount) AS total FROM invoice_runs GROUP BY currency"
+  },
+  {
+    "id": "q058",
+    "category": "Invoice and billing",
+    "question": "Return invoice run ID, invoice code and number of distinct billed users for all invoice runs, including runs with no lines.",
+    "reference_sql": "SELECT ir.invoice_run_id,ir.invoice_code,COUNT(DISTINCT il.user_id) AS billed_users FROM invoice_runs ir LEFT JOIN invoice_lines il ON il.invoice_run_id=ir.invoice_run_id GROUP BY ir.invoice_run_id,ir.invoice_code"
+  },
+  {
+    "id": "q059",
+    "category": "Invoice and billing",
+    "question": "For each customer and invoice currency with invoices, show customer ID, name, currency and percentage of billed amount paid rounded to two decimals; NULL if total billed is zero.",
+    "reference_sql": "SELECT c.customer_id,c.name,ir.currency,ROUND(100.0*SUM(ir.amount_paid)/NULLIF(SUM(ir.total_amount),0),2) AS paid_pct FROM customers c JOIN invoice_runs ir ON ir.customer_id=c.customer_id GROUP BY c.customer_id,c.name,ir.currency"
+  },
+  {
+    "id": "q060",
+    "category": "Invoice and billing",
+    "question": "List each revised invoice's code, original invoice code and difference between their total amounts, only where both currencies match.",
+    "reference_sql": "SELECT newer.invoice_code AS revision_code,older.invoice_code AS original_code,newer.total_amount-older.total_amount AS difference FROM invoice_runs newer JOIN invoice_runs older ON newer.revision_of_invoice_run_id=older.invoice_run_id WHERE newer.currency=older.currency"
+  },
+  {
+    "id": "q061",
+    "category": "Payroll",
+    "question": "For each finalized payroll currency return currency, number of runs, total gross and total net amounts, in that order.",
+    "reference_sql": "SELECT currency,COUNT(*) AS runs,SUM(total_gross) AS gross,SUM(total_net) AS net FROM payroll_runs WHERE status='finalized' GROUP BY currency"
+  },
+  {
+    "id": "q062",
+    "category": "Payroll",
+    "question": "For every payroll run, return run ID, run code, header net amount and sum of payroll-line net amounts, using zero for absent lines.",
+    "reference_sql": "SELECT pr.payroll_run_id,pr.run_code,pr.total_net,COALESCE(SUM(pl.net_amount),0) AS line_net FROM payroll_runs pr LEFT JOIN payroll_lines pl ON pl.payroll_run_id=pr.payroll_run_id GROUP BY pr.payroll_run_id,pr.run_code,pr.total_net"
+  },
+  {
+    "id": "q063",
+    "category": "Payroll",
+    "question": "Show payroll run ID and run code for runs where the header net amount differs from the sum of line net amounts by more than 0.01, using zero for no lines.",
+    "reference_sql": "SELECT pr.payroll_run_id,pr.run_code FROM payroll_runs pr LEFT JOIN payroll_lines pl ON pl.payroll_run_id=pr.payroll_run_id GROUP BY pr.payroll_run_id,pr.run_code,pr.total_net HAVING ABS(pr.total_net-COALESCE(SUM(pl.net_amount),0))>0.01"
+  },
+  {
+    "id": "q064",
+    "category": "Payroll",
+    "question": "For each user and payroll currency represented in finalized payroll lines, return user ID, name, currency, sum of regular hours, sum of overtime hours and sum of net amount.",
+    "reference_sql": "SELECT u.user_id,u.name,pr.currency,SUM(pl.regular_hours) AS regular_hours,SUM(pl.ot_hours) AS overtime_hours,SUM(pl.net_amount) AS net FROM users u JOIN payroll_lines pl ON pl.user_id=u.user_id JOIN payroll_runs pr ON pr.payroll_run_id=pl.payroll_run_id WHERE pr.status='finalized' GROUP BY u.user_id,u.name,pr.currency"
+  },
+  {
+    "id": "q065",
+    "category": "Payroll",
+    "question": "List employed guards who have no payroll line in a finalized payroll run. Return user ID and name.",
+    "reference_sql": "SELECT u.user_id,u.name FROM users u WHERE u.status=1 AND u.role_id=3 AND NOT EXISTS (SELECT 1 FROM payroll_lines pl JOIN payroll_runs pr ON pr.payroll_run_id=pl.payroll_run_id WHERE pl.user_id=u.user_id AND pr.status='finalized')"
+  },
+  {
+    "id": "q066",
+    "category": "Payroll",
+    "question": "For each payroll currency with lines, return currency, sum of line gross amounts, sum of line deductions and sum of line net amounts, across every run status.",
+    "reference_sql": "SELECT pr.currency,SUM(pl.gross_amount) AS gross,SUM(pl.deductions) AS deductions,SUM(pl.net_amount) AS net FROM payroll_lines pl JOIN payroll_runs pr ON pr.payroll_run_id=pl.payroll_run_id GROUP BY pr.currency"
+  },
+  {
+    "id": "q067",
+    "category": "Payroll",
+    "question": "Return user ID, name and number of distinct payroll runs for every employed user, including those without payroll lines.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(DISTINCT pl.payroll_run_id) AS run_count FROM users u LEFT JOIN payroll_lines pl ON pl.user_id=u.user_id WHERE u.status=1 GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q068",
+    "category": "Payroll",
+    "question": "Show each payroll run ID, run code and distinct guard count among its payroll lines, even if the run has no guards; do not restrict employment status.",
+    "reference_sql": "SELECT pr.payroll_run_id,pr.run_code,COUNT(DISTINCT u.user_id) AS guard_count FROM payroll_runs pr LEFT JOIN payroll_lines pl ON pl.payroll_run_id=pr.payroll_run_id LEFT JOIN users u ON u.user_id=pl.user_id AND u.role_id=3 GROUP BY pr.payroll_run_id,pr.run_code"
+  },
+  {
+    "id": "q069",
+    "category": "Payroll",
+    "question": "For each payroll currency return currency and average deduction per payroll line rounded to two decimals, considering only finalized runs with lines.",
+    "reference_sql": "SELECT pr.currency,ROUND(AVG(pl.deductions),2) AS avg_deduction FROM payroll_runs pr JOIN payroll_lines pl ON pl.payroll_run_id=pr.payroll_run_id WHERE pr.status='finalized' GROUP BY pr.currency"
+  },
+  {
+    "id": "q070",
+    "category": "Payroll",
+    "question": "Return each payroll run ID, run code and total net amount of lines belonging to currently employed guards, including zero for runs with no such lines.",
+    "reference_sql": "SELECT pr.payroll_run_id,pr.run_code,COALESCE(SUM(CASE WHEN u.user_id IS NOT NULL THEN pl.net_amount ELSE 0 END),0) AS guard_net FROM payroll_runs pr LEFT JOIN payroll_lines pl ON pl.payroll_run_id=pr.payroll_run_id LEFT JOIN users u ON u.user_id=pl.user_id AND u.role_id=3 AND u.status=1 GROUP BY pr.payroll_run_id,pr.run_code"
+  },
+  {
+    "id": "q071",
+    "category": "Assets and operational relationships",
+    "question": "For each site return site ID, name, distinct asset count and distinct fleet vehicle count, including zero counts.",
+    "reference_sql": "SELECT s.site_id,s.name,COUNT(DISTINCT a.asset_id) AS assets,COUNT(DISTINCT fv.fleet_vehicle_id) AS vehicles FROM sites s LEFT JOIN assets a ON a.site_id=s.site_id LEFT JOIN fleet_vehicles fv ON fv.site_id=s.site_id GROUP BY s.site_id,s.name"
+  },
+  {
+    "id": "q072",
+    "category": "Assets and operational relationships",
+    "question": "List asset ID, asset name and site name for assets that are not referenced by any fleet vehicle. Include assets without a site.",
+    "reference_sql": "SELECT a.asset_id,a.name AS asset_name,s.name AS site_name FROM assets a LEFT JOIN sites s ON s.site_id=a.site_id WHERE NOT EXISTS (SELECT 1 FROM fleet_vehicles fv WHERE fv.asset_id=a.asset_id)"
+  },
+  {
+    "id": "q073",
+    "category": "Assets and operational relationships",
+    "question": "Return vehicle ID, make, model and assigned employee name for every fleet vehicle, retaining vehicles with no employee assigned.",
+    "reference_sql": "SELECT fv.fleet_vehicle_id,fv.make,fv.model,u.name AS employee_name FROM fleet_vehicles fv LEFT JOIN users u ON u.user_id=fv.assigned_user_id"
+  },
+  {
+    "id": "q074",
+    "category": "Assets and operational relationships",
+    "question": "For each customer return customer ID, name and distinct fleet vehicle count across its sites, including zero.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(DISTINCT fv.fleet_vehicle_id) AS vehicles FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id LEFT JOIN fleet_vehicles fv ON fv.site_id=s.site_id GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q075",
+    "category": "Assets and operational relationships",
+    "question": "For each site return site ID, name and number of patrol checkpoints, including sites without checkpoints.",
+    "reference_sql": "SELECT s.site_id,s.name,COUNT(pc.patrol_checkpoint_id) AS checkpoint_count FROM sites s LEFT JOIN patrol_checkpoints pc ON pc.site_id=s.site_id GROUP BY s.site_id,s.name"
+  },
+  {
+    "id": "q076",
+    "category": "Assets and operational relationships",
+    "question": "List site ID, site name and customer name for sites with assets but no fleet vehicles.",
+    "reference_sql": "SELECT s.site_id,s.name AS site_name,c.name AS customer_name FROM sites s JOIN customers c ON c.customer_id=s.customer_id WHERE EXISTS (SELECT 1 FROM assets a WHERE a.site_id=s.site_id) AND NOT EXISTS (SELECT 1 FROM fleet_vehicles fv WHERE fv.site_id=s.site_id)"
+  },
+  {
+    "id": "q077",
+    "category": "Assets and operational relationships",
+    "question": "For each site show site ID, name and number of visitor records with a check-in timestamp but no check-out timestamp, including zero.",
+    "reference_sql": "SELECT s.site_id,s.name,COUNT(v.visitor_log_id) AS checked_in FROM sites s LEFT JOIN visitor_logs v ON v.site_id=s.site_id AND v.check_in_at IS NOT NULL AND v.check_out_at IS NULL GROUP BY s.site_id,s.name"
+  },
+  {
+    "id": "q078",
+    "category": "Assets and operational relationships",
+    "question": "For every employee who has hosted at least one visitor, return user ID, employee name and count of distinct hosted visitor log records.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(DISTINCT v.visitor_log_id) AS visitors FROM users u JOIN visitor_logs v ON v.host_user_id=u.user_id GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q079",
+    "category": "Assets and operational relationships",
+    "question": "For each site with at least one vehicle with a recorded odometer reading, show site ID, name and average odometer kilometers rounded to two decimals.",
+    "reference_sql": "SELECT s.site_id,s.name,ROUND(AVG(fv.odometer_km),2) AS avg_km FROM sites s JOIN fleet_vehicles fv ON fv.site_id=s.site_id WHERE fv.odometer_km IS NOT NULL GROUP BY s.site_id,s.name"
+  },
+  {
+    "id": "q080",
+    "category": "Assets and operational relationships",
+    "question": "Return customer ID, name and distinct number of patrol checkpoints across its sites, including zero.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(DISTINCT pc.patrol_checkpoint_id) AS checkpoint_count FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id LEFT JOIN patrol_checkpoints pc ON pc.site_id=s.site_id GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q081",
+    "category": "Cross-domain and fan-out",
+    "question": "For every user return user ID, name, total distinct attendance records and total distinct leave requests, including zero counts.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(DISTINCT a.attendance_record_id) AS attendance,COUNT(DISTINCT lr.leave_request_id) AS leave_requests FROM users u LEFT JOIN attendance_records a ON a.user_id=u.user_id LEFT JOIN leave_requests lr ON lr.user_id=u.user_id GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q082",
+    "category": "Cross-domain and fan-out",
+    "question": "For each employed guard return user ID, name, total attendance records and total deployed assignment records, including zero; do not multiply counts when both exist.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(DISTINCT a.attendance_record_id) AS attendance,COUNT(DISTINCT sa.shift_assignment_id) AS deployed_assignments FROM users u LEFT JOIN attendance_records a ON a.user_id=u.user_id LEFT JOIN shift_assignments sa ON sa.user_id=u.user_id AND sa.status='deployed' WHERE u.status=1 AND u.role_id=3 GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q083",
+    "category": "Cross-domain and fan-out",
+    "question": "For each customer return customer ID, name, distinct shift count at its sites and distinct invoice run count, including zeros.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(DISTINCT sh.shift_id) AS shifts,COUNT(DISTINCT ir.invoice_run_id) AS invoices FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id LEFT JOIN shifts sh ON sh.site_id=s.site_id LEFT JOIN invoice_runs ir ON ir.customer_id=c.customer_id GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q084",
+    "category": "Cross-domain and fan-out",
+    "question": "For every employed user return user ID, name, total approved requested leave days and 2026 annual leave balance total, both zero when absent, without multiplying the two sets of records.",
+    "reference_sql": "SELECT u.user_id,u.name,COALESCE((SELECT SUM(lr.days) FROM leave_requests lr WHERE lr.user_id=u.user_id AND lr.status='approved'),0) AS approved_days,COALESCE((SELECT SUM(lb.balance_days) FROM leave_balances lb JOIN leave_types lt ON lt.leave_type_id=lb.leave_type_id WHERE lb.user_id=u.user_id AND lb.year=2026 AND lt.code='annual'),0) AS annual_balance FROM users u WHERE u.status=1"
+  },
+  {
+    "id": "q085",
+    "category": "Cross-domain and fan-out",
+    "question": "For every customer return customer ID, name, total required headcount across its shifts and distinct deployed employed guard count. Include zero values when no records exist and avoid multiplying headcount by assignments.",
+    "reference_sql": "SELECT c.customer_id,c.name,COALESCE((SELECT SUM(sh.required_headcount) FROM sites s JOIN shifts sh ON sh.site_id=s.site_id WHERE s.customer_id=c.customer_id),0) AS headcount,(SELECT COUNT(DISTINCT u.user_id) FROM sites s JOIN shifts sh ON sh.site_id=s.site_id JOIN shift_assignments sa ON sa.shift_id=sh.shift_id JOIN users u ON u.user_id=sa.user_id WHERE s.customer_id=c.customer_id AND u.status=1 AND u.role_id=3 AND sa.status='deployed') AS guards FROM customers c"
+  },
+  {
+    "id": "q086",
+    "category": "Cross-domain and fan-out",
+    "question": "Which employed guards have at least one deployed assignment but no attendance records at all? Return user ID and name, with no date restriction.",
+    "reference_sql": "SELECT u.user_id,u.name FROM users u WHERE u.status=1 AND u.role_id=3 AND EXISTS (SELECT 1 FROM shift_assignments sa WHERE sa.user_id=u.user_id AND sa.status='deployed') AND NOT EXISTS (SELECT 1 FROM attendance_records a WHERE a.user_id=u.user_id)"
+  },
+  {
+    "id": "q087",
+    "category": "Cross-domain and fan-out",
+    "question": "List users with both a finalized payroll line and an invoice line. Return user ID, name and distinct finalized payroll run count, plus distinct invoice run count.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(DISTINCT pr.payroll_run_id) AS payroll_runs,COUNT(DISTINCT il.invoice_run_id) AS invoices FROM users u JOIN payroll_lines pl ON pl.user_id=u.user_id JOIN payroll_runs pr ON pr.payroll_run_id=pl.payroll_run_id AND pr.status='finalized' JOIN invoice_lines il ON il.user_id=u.user_id GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q088",
+    "category": "Cross-domain and fan-out",
+    "question": "For every site return site ID, name, distinct users with approved attendance and distinct employed guards deployed on its shifts, including zero counts and no date filter.",
+    "reference_sql": "SELECT s.site_id,s.name,(SELECT COUNT(DISTINCT a.user_id) FROM attendance_records a WHERE a.site_id=s.site_id AND a.status='approved') AS approved_users,(SELECT COUNT(DISTINCT u.user_id) FROM shifts sh JOIN shift_assignments sa ON sa.shift_id=sh.shift_id JOIN users u ON u.user_id=sa.user_id WHERE sh.site_id=s.site_id AND sa.status='deployed' AND u.status=1 AND u.role_id=3) AS deployed_guards FROM sites s"
+  },
+  {
+    "id": "q089",
+    "category": "Cross-domain and fan-out",
+    "question": "Return each customer ID, name, distinct asset count at its sites and distinct visitor log count at its sites, including zero; avoid multiplying counts.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(DISTINCT a.asset_id) AS assets,COUNT(DISTINCT v.visitor_log_id) AS visitor_logs FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id LEFT JOIN assets a ON a.site_id=s.site_id LEFT JOIN visitor_logs v ON v.site_id=s.site_id GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q090",
+    "category": "Cross-domain and fan-out",
+    "question": "List active guards who have a signed contract and at least one approved leave request. Return user ID and name once per guard.",
+    "reference_sql": "SELECT u.user_id,u.name FROM users u WHERE u.role_id=3 AND u.status=1 AND EXISTS (SELECT 1 FROM people_contracts pc WHERE pc.user_id=u.user_id AND pc.status='signed') AND EXISTS (SELECT 1 FROM leave_requests lr WHERE lr.user_id=u.user_id AND lr.status='approved')"
+  },
+  {
+    "id": "q091",
+    "category": "Multilingual and explicit conditions",
+    "question": "Har employed guard ka user ID, naam aur uski tamam distinct assigned shifts ki tadaad dikhao, zero wali bhi. Deployment status ya dates ka filter mat lagana.",
+    "reference_sql": "SELECT u.user_id,u.name,COUNT(DISTINCT sa.shift_id) AS shifts FROM users u LEFT JOIN shift_assignments sa ON sa.user_id=u.user_id WHERE u.status=1 AND u.role_id=3 GROUP BY u.user_id,u.name"
+  },
+  {
+    "id": "q092",
+    "category": "Multilingual and explicit conditions",
+    "question": "Har customer ki ID, naam aur uske sites par total distinct active deployed guards ki tadaad batao, zero walay customers bhi; date filter nahi.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(DISTINCT u.user_id) AS guards FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id LEFT JOIN shifts sh ON sh.site_id=s.site_id LEFT JOIN shift_assignments sa ON sa.shift_id=sh.shift_id AND sa.status='deployed' LEFT JOIN users u ON u.user_id=sa.user_id AND u.role_id=3 AND u.status=1 GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q093",
+    "category": "Multilingual and explicit conditions",
+    "question": "Aisi shifts ki ID aur naam batao jinki required headcount poori nahi hui: sirf abhi employed guards ki deployed assignments count karo, shift dates ignore karo.",
+    "reference_sql": "SELECT sh.shift_id,sh.name FROM shifts sh LEFT JOIN (SELECT sa.shift_id,COUNT(DISTINCT sa.user_id) AS n FROM shift_assignments sa JOIN users u ON u.user_id=sa.user_id AND u.role_id=3 AND u.status=1 WHERE sa.status='deployed' GROUP BY sa.shift_id) d ON d.shift_id=sh.shift_id WHERE sh.required_headcount>COALESCE(d.n,0)"
+  },
+  {
+    "id": "q094",
+    "category": "Multilingual and explicit conditions",
+    "question": "اکتوبر 2026 میں ہر سائٹ کی آئی ڈی، نام، اور منظور شدہ حاضری کے ریکارڈز کی تعداد بتائیں، صفر والے ریکارڈ بھی شامل ہوں۔",
+    "reference_sql": "SELECT s.site_id,s.name,COUNT(a.attendance_record_id) AS approved_count FROM sites s LEFT JOIN attendance_records a ON a.site_id=s.site_id AND a.status='approved' AND a.work_date>='2026-10-01' AND a.work_date<'2026-11-01' GROUP BY s.site_id,s.name"
+  },
+  {
+    "id": "q095",
+    "category": "Multilingual and explicit conditions",
+    "question": "ان ملازمین کی آئی ڈی اور نام بتائیں جو ابھی کمپنی میں کام کرتے ہیں مگر 2026 کی سالانہ چھٹی کا بیلنس ریکارڈ نہیں رکھتے۔",
+    "reference_sql": "SELECT u.user_id,u.name FROM users u WHERE u.status=1 AND NOT EXISTS (SELECT 1 FROM leave_balances lb JOIN leave_types lt ON lt.leave_type_id=lb.leave_type_id WHERE lb.user_id=u.user_id AND lb.year=2026 AND lt.code='annual')"
+  },
+  {
+    "id": "q096",
+    "category": "Multilingual and explicit conditions",
+    "question": "لكل عميل، اعرض معرف العميل واسمه وعدد المواقع وعدد الورديات المختلفة، بما في ذلك العملاء الذين ليس لديهم مواقع أو ورديات.",
+    "reference_sql": "SELECT c.customer_id,c.name,COUNT(DISTINCT s.site_id) AS sites,COUNT(DISTINCT sh.shift_id) AS shifts FROM customers c LEFT JOIN sites s ON s.customer_id=c.customer_id LEFT JOIN shifts sh ON sh.site_id=s.site_id GROUP BY c.customer_id,c.name"
+  },
+  {
+    "id": "q097",
+    "category": "Multilingual and explicit conditions",
+    "question": "Para cada tipo de permiso, muestra el código, la cantidad de solicitudes pendientes y la suma de sus días; incluye tipos sin solicitudes con ceros.",
+    "reference_sql": "SELECT lt.code,COUNT(lr.leave_request_id) AS pending,COALESCE(SUM(lr.days),0) AS days FROM leave_types lt LEFT JOIN leave_requests lr ON lr.leave_type_id=lt.leave_type_id AND lr.status='pending' GROUP BY lt.leave_type_id,lt.code"
+  },
+  {
+    "id": "q098",
+    "category": "Multilingual and explicit conditions",
+    "question": "Pour chaque devise de facturation, indiquez la devise, le montant total facturé et le montant total payé, sans utiliser le statut technique de facture.",
+    "reference_sql": "SELECT currency,SUM(total_amount) AS billed,SUM(amount_paid) AS paid FROM invoice_runs GROUP BY currency"
+  },
+  {
+    "id": "q099",
+    "category": "Multilingual and explicit conditions",
+    "question": "Company ki har role ka code, total users aur abhi employed users count batao; jin roles ka koi user nahi unko bhi dikhao.",
+    "reference_sql": "SELECT r.role_code,COUNT(u.user_id) AS total_users,COUNT(CASE WHEN u.status=1 THEN 1 END) AS active_users FROM roles r LEFT JOIN users u ON u.role_id=r.role_id GROUP BY r.role_id,r.role_code"
+  },
+  {
+    "id": "q100",
+    "category": "Multilingual and explicit conditions",
+    "question": "Open shifts se meri murad active published shifts hain jin ka accepting_bids=1 hai. Date filter ke baghair har site ki ID, naam aur in shifts ki count dikhao, zero wali sites bhi.",
+    "reference_sql": "SELECT s.site_id,s.name,COUNT(sh.shift_id) AS open_shifts FROM sites s LEFT JOIN shifts sh ON sh.site_id=s.site_id AND sh.status=1 AND sh.publish_status='published' AND sh.accepting_bids=1 GROUP BY s.site_id,s.name"
+  }
+]

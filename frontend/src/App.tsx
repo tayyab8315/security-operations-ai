@@ -5,14 +5,16 @@ import Chat from './pages/Chat'
 import Documents from './pages/Documents'
 import Analysis from './pages/Analysis'
 import Admin from './pages/Admin'
+import Benchmark from './pages/Benchmark'
 
-type View = 'chat' | 'documents' | 'analysis' | 'admin'
+type View = 'chat' | 'documents' | 'analysis' | 'admin' | 'benchmark'
 
 const NAV: Array<{ key: View; label: string; adminOnly?: boolean }> = [
   { key: 'chat', label: 'Chat' },
   { key: 'documents', label: 'Documents' },
   { key: 'analysis', label: 'Spreadsheet analysis' },
   { key: 'admin', label: 'Admin', adminOnly: true },
+  { key: 'benchmark', label: 'Benchmark', adminOnly: true },
 ]
 
 export default function App() {
@@ -55,7 +57,8 @@ export default function App() {
         {view === 'chat' && <Chat />}
         {view === 'documents' && <Documents />}
         {view === 'analysis' && <Analysis />}
-        {view === 'admin' && <Admin />}
+        {view === 'admin' && user.role === 'admin' && <Admin />}
+        {view === 'benchmark' && user.role === 'admin' && <Benchmark />}
       </div>
     </div>
   )
