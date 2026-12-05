@@ -1,0 +1,24 @@
+/* Completing Flow additions; the Sentinel reference stylesheet stays intact. */
+.brand{font-size:17px;gap:7px}.brand .version{margin-left:auto}.brand .brand-dot{color:var(--accent)}
+a.nav-item,a.text-button{display:flex;text-decoration:none}a.text-button{display:inline-flex}
+.message-text{white-space:normal}.message.user .message-text{white-space:pre-wrap}
+.message-text[dir=auto]{text-align:start}.message-author{flex-wrap:wrap}
+.status-badge.partial,.status-badge.clarification_required{color:#d6b879}
+.evidence-passage{padding:14px 0;border-bottom:1px solid var(--border);font-size:12px}
+.evidence-passage:last-child{border-bottom:0}.evidence-passage p{color:var(--muted);white-space:pre-wrap;line-height:1.8;overflow-wrap:anywhere}
+.detail-block pre{max-height:420px}.workflow-detail-content:empty{display:none}
+.thinking>div{min-width:0}.thinking strong{line-height:1.6}.thinking #thinking-title{background:linear-gradient(100deg,var(--text) 25%,var(--muted) 45%,var(--accent) 60%,var(--text) 75%);background-size:240% 100%;background-clip:text;-webkit-background-clip:text;color:transparent;animation:flow-shimmer 2.4s linear infinite}
+.thinking .assistant-avatar{animation:pulse 1.8s ease-in-out infinite}
+@keyframes flow-shimmer{from{background-position:200% 0}to{background-position:-40% 0}}
+@media(prefers-reduced-motion:reduce){.thinking #thinking-title{background:none;color:var(--text)}}
+.upload-view{max-width:940px}.upload-heading{display:flex;gap:20px;align-items:flex-start;justify-content:space-between}
+.upload-card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:26px;margin-top:24px}
+.upload-card h2{font-size:17px;font-weight:500;margin:0 0 14px}
+.upload-drop{display:flex;flex-direction:column;gap:14px;border:1px dashed #746187;border-radius:12px;padding:30px 22px;background:var(--soft);font-size:13px}
+.upload-drop input{max-width:100%;color:var(--muted);font:inherit}.upload-drop input::file-selector-button{border:1px solid var(--border);background:var(--surface);color:var(--text);border-radius:7px;padding:9px 12px;margin-right:12px;cursor:pointer}
+.upload-card .primary-button{margin-top:18px}.upload-card p,.upload-card small{font-size:12px;line-height:1.8;color:var(--muted)}
+.upload-card pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;color:var(--muted);max-height:240px;overflow:auto}
+#documents{list-style:none;padding:0;margin:0}#documents li{position:relative;padding:18px 90px 18px 0;border-top:1px solid var(--border)}#documents strong{font-size:13px;overflow-wrap:anywhere}#documents small{display:block;margin-top:7px}
+.document-delete{position:absolute;right:0;top:18px;border:1px solid var(--border);padding:7px 10px;border-radius:7px;font-size:11px;color:var(--danger)}
+#error{color:var(--danger)}#progress{color:var(--accent)}.upload-footer{padding:20px 40px;font-size:10px;color:var(--muted)}
+@media(max-width:760px){.upload-card{padding:18px}.upload-heading{display:block}.upload-drop{padding:22px 14px}.upload-footer{padding:18px 22px}.brand{font-size:17px}}
