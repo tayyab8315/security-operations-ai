@@ -37,6 +37,8 @@ def enabled():
 
 
 def candidate_summary(folder):
+    if any((folder/name).is_symlink() for name in ("profile.draft.json","schema_catalog.draft.json","semantic_proposal.json","reviewed_candidate.json","deployment_preflight.json")):
+        raise ValueError("Invalid candidate files")
     profile,raw,data=read_draft(folder)
     proposal=folder/"semantic_proposal.json"
     review=folder/"reviewed_candidate.json"

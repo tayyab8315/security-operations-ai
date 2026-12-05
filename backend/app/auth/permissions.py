@@ -87,8 +87,14 @@ def check_table_access(role: Role, table: str, index: CatalogIndex | None = None
     index = index or load_catalog_index()
     if table not in index.tables:
         return Decision(False, f"unknown table: {table}")
+    if index.column_grants is not None and any(p in table.lower() for p in EXPLICIT_DENY_NAME_PARTS):
+        return Decision(False, "credential-like table denied")
+    if not isinstance(role, Role):
+        return Decision(False, "unknown role")
     groups = index.role_groups if index.role_groups is not None else ROLE_TABLE_GROUPS
     group = groups.get(role.value)
+    if index.column_grants is not None and not index.column_grants.get(role.value, {}).get(table):
+        return Decision(False, "table not explicitly granted")
     if group is None:
         return Decision(False, f"unknown role: {role}")
     if group == "ALL" or table in group:  # type: ignore[operator]

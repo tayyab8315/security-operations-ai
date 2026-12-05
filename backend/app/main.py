@@ -23,6 +23,8 @@ from app.auth.deps import CurrentUser, get_current_user
 from app.auth.router import router as auth_router
 from app.core.cache import redis_health
 from app.company.registry import get_company_profile
+from app.company.binding import validate_deployment_binding
+from app.core.config import get_settings
 from app.core.errors import AppError
 from app.core.logging import configure_logging, get_logger
 from app.core.vector import qdrant_health
@@ -48,6 +50,8 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        # Reject a mismatched catalog/database configuration before requests.
+        validate_deployment_binding(get_settings(), get_company_profile())
         # Initialise the LangGraph checkpointer at startup, NOT lazily inside
         # the first chat request: PostgresSaver.setup() runs CREATE INDEX
         # CONCURRENTLY, which waits for every already-open transaction —

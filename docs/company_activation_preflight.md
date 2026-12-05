@@ -46,12 +46,16 @@ application DB, document collection, Redis, JWT key or uploaded documents.
 
 ## Remaining activation gates
 
+Startup now rejects a configured catalog path or database name that differs
+from the active reviewed profile. This is not proof of physical server identity.
 Provision isolated resources, verify read-only business grants and reviewed
-live schema, validate identities and role policy, enforce profile binding
-at startup, remove remaining domain assumptions and validate all routes
+live schema, validate identities and role policy, strengthen live deployment binding,
+remove remaining domain assumptions and validate all routes
 including RAG, memory and benchmark. A separate deployment (not hot-switch
 or multi-tenancy) is the intended first supported mode. Require integration
 and regression tests and independently reviewed benchmarks before enabling
 new-company chat. No business database mutations are performed here.
 
     PYTHONPATH=backend .venv/bin/python -m pytest backend/tests/test_explicit_column_grants.py backend/tests/test_company_preflight.py backend/tests/test_company_profile.py backend/tests/test_semantic_onboarding.py backend/tests/test_row_policy.py backend/tests/test_permissions.py backend/tests/test_sql_validator.py -q
+
+Startup binding regression: `PYTHONPATH=backend .venv/bin/python -m pytest backend/tests/test_company_binding.py -q`.

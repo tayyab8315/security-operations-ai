@@ -26,3 +26,11 @@ def test_legacy_unreviewed_column_not_implicitly_allowed():
     i=index()
     i.column_grants=None
     assert not check_column_access(Role.admin,"machines","state",i).allowed
+
+
+def test_credential_table_cannot_be_counted_or_read():
+    i=index()
+    i.tables.add("api_tokens")
+    i.role_groups["admin"].add("api_tokens")
+    i.column_grants["admin"]["api_tokens"]=["id"]
+    assert not check_table_access(Role.admin,"api_tokens",i).allowed
