@@ -50,6 +50,8 @@ def execute_sql(
     failure so the engine can feed a sanitized message to self-correction."""
     engine = get_business_engine()
     with engine.connect() as conn:
+        # Enforce a read-only session in addition to business account grants.
+        conn.execute(text("SET SESSION TRANSACTION READ ONLY"))
         # MariaDB bounds SELECT runtime with max_statement_time (seconds);
         # MySQL's MAX_EXECUTION_TIME does not exist on MariaDB (error 1193).
         conn.execute(text(f"SET SESSION max_statement_time = {timeout_ms / 1000.0}"))

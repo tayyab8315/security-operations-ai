@@ -52,6 +52,9 @@ def create_app() -> FastAPI:
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         # Reject a mismatched catalog/database configuration before requests.
         validate_deployment_binding(get_settings(), get_company_profile())
+        if get_company_profile().runtime == "generic_pilot":
+            from app.company.pilot_live import verify_pilot_live
+            verify_pilot_live()
         # Initialise the LangGraph checkpointer at startup, NOT lazily inside
         # the first chat request: PostgresSaver.setup() runs CREATE INDEX
         # CONCURRENTLY, which waits for every already-open transaction —

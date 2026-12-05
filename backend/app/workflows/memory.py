@@ -28,10 +28,9 @@ def thread_id_for(conversation_id: int) -> str:
 
 def _conninfo() -> str:
     s = get_settings()
-    return (
-        f"postgresql://{s.app_db_user}:{s.app_db_password}"
-        f"@{s.app_db_host}:{s.app_db_port}/{s.app_db_name}"
-    )
+    from psycopg.conninfo import make_conninfo
+    return make_conninfo(host=s.app_db_host,port=s.app_db_port,dbname=s.app_db_name,
+                         user=s.app_db_user,password=s.app_db_password)
 
 
 def get_checkpointer():

@@ -49,6 +49,8 @@ def decode_access_token(token: str) -> dict:
         if profile.runtime == "generic_pilot" and (payload.get("company_id") != profile.id or
                 payload.get("deployment_id") != profile.pilot_binding["deployment_id"]):
             raise AuthError("Token belongs to a different deployment")
+        if profile.runtime != "generic_pilot" and ("company_id" in payload or "deployment_id" in payload):
+            raise AuthError("Token belongs to a different deployment")
         return payload
     except jwt.PyJWTError as exc:
         raise AuthError("Invalid or expired token") from exc

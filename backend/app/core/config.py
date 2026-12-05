@@ -125,17 +125,15 @@ class Settings(BaseSettings):
 
     @property
     def business_db_url(self) -> str:
-        return (
-            f"mariadb+pymysql://{self.business_db_user}:{self.business_db_password}"
-            f"@{self.business_db_host}:{self.business_db_port}/{self.business_db_name}"
-        )
+        from sqlalchemy.engine import URL
+        return URL.create("mariadb+pymysql",username=self.business_db_user,password=self.business_db_password,
+                          host=self.business_db_host,port=self.business_db_port,database=self.business_db_name).render_as_string(hide_password=False)
 
     @property
     def app_db_url(self) -> str:
-        return (
-            f"postgresql+psycopg://{self.app_db_user}:{self.app_db_password}"
-            f"@{self.app_db_host}:{self.app_db_port}/{self.app_db_name}"
-        )
+        from sqlalchemy.engine import URL
+        return URL.create("postgresql+psycopg",username=self.app_db_user,password=self.app_db_password,
+                          host=self.app_db_host,port=self.app_db_port,database=self.app_db_name).render_as_string(hide_password=False)
 
     @property
     def catalog_file(self) -> Path:

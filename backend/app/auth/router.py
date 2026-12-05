@@ -7,7 +7,8 @@ from sqlalchemy.orm import Session
 
 from app.auth.security import create_access_token, verify_password
 from app.core.errors import AuthError
-from app.database.models import UserApp
+from app.database.models import Role, UserApp
+from app.company.registry import get_company_profile
 from app.database.session import get_db
 from app.monitoring.audit import write_audit
 
@@ -31,6 +32,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> LoginResponse:
     ok = (
         user is not None
         and user.is_active
+        and (get_company_profile().runtime != "generic_pilot" or user.role == Role.admin)
         and verify_password(body.password, user.password_hash)
     )
     if not ok:

@@ -21,10 +21,17 @@ from app.database.session import get_session_factory  # noqa: E402
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CREDS_FILE = PROJECT_ROOT / ".local_admin_credentials.txt"
-ADMIN_EMAIL = "admin@security-assistant.local"
+from app.company.registry import get_company_profile
+PROFILE = get_company_profile()
+ADMIN_EMAIL = "admin@security-assistant.local" if PROFILE.runtime == "security_v1" else f"admin@{PROFILE.id}.local"
 
 
 def main() -> None:
+    if PROFILE.runtime == "generic_pilot":
+        from app.company.pilot_live import verify_pilot_live
+        verify_pilot_live()
+        if CREDS_FILE.exists():
+            raise RuntimeError("Existing credentials file; use separate deployment directory")
     factory = get_session_factory()
     with factory() as db:
         # Role -> permission rows ("table:<name>:read" strings).
