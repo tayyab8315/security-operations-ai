@@ -94,3 +94,20 @@ def test_root_population_rule():
 def test_malformed_requirements_rejected():
     with pytest.raises(ValueError):
         req(["only count"], guards=[guard(2)])
+
+
+def test_percentage_scale_must_not_be_in_denominator():
+    r = req(["percentage"], percentages=[0])
+    assert errors(r, "SELECT COUNT(*)/(100.0*COUNT(user_id)) FROM users")
+    assert errors(r, "SELECT (100.0*COUNT(*))/(100.0*COUNT(user_id)) FROM users")
+    assert not errors(r, "SELECT ROUND(COUNT(*)/NULLIF(COUNT(user_id),0)*100.0,2) FROM users")
+
+
+def test_conditional_count_on_nullable_eligible_users():
+    r = req(["role", "guard count"], guards=[{
+        "target": "output", "output_index": 1, "employment": "employed",
+        "deployed": False, "distinct": False}])
+    sql = ("SELECT r.role_code,COUNT(CASE WHEN u.role_id=3 AND u.status=1 THEN 1 END) "
+           "FROM roles r LEFT JOIN users u ON u.role_id=r.role_id GROUP BY r.role_id,r.role_code")
+    assert not errors(r, sql)
+    assert errors(r, sql.replace("THEN 1 END", "THEN 1 ELSE 0 END"))

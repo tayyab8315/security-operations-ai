@@ -9,3 +9,6 @@ The independent planning call adds one application LLM call on a normal symbolic
 Run offline regressions and then the live benchmark; do not claim a new accuracy score before evaluation.
 
     PYTHONPATH=backend .venv/bin/python -m pytest backend/tests/test_semantic_requirements.py backend/tests/test_symbolic.py backend/tests/test_intent_preservation.py backend/tests/test_structured_recovery.py backend/tests/test_sql_correctness.py backend/tests/test_sql_validator.py backend/tests/test_benchmark.py -q
+
+
+Schema selection can recover from an invalid optional compiler contract by requesting authorized catalog selection alone. This fallback is bounded and is not used after a provider error. Percentage scale checks require multiplication of the fraction or its numerator, rather than arbitrary multiplication in a denominator. The independent interpreter limits mixed document/database questions to database requirements.

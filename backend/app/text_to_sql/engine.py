@@ -422,8 +422,22 @@ class TextToSQLEngine:
                           messages=messages, model=Selection, stage="schema_selection",
                           check=check).value
 
+        selection_recovery = "not_needed"
         try:
-            decision = select_schema(selection_messages(question, metadata, all_definitions, symbolic_enabled=symbolic_enabled, requirements=requirement_payload, **context))
+            try:
+                decision = select_schema(selection_messages(question, metadata, all_definitions, symbolic_enabled=symbolic_enabled, requirements=requirement_payload, **context))
+            except DecisionFailure as first:
+                if first.category != "invalid_output" or not symbolic_enabled:
+                    raise
+                # An optional compiler contract must not block an otherwise
+                # answerable question. Recover the authorized tables with a
+                # smaller schema-selection prompt, never after a provider error.
+                decision = select_schema(selection_messages(
+                    question, metadata, all_definitions,
+                    "Return only the authorized table selection; set query_contract=null.",
+                    symbolic_enabled=False, requirements=requirement_payload, **context))
+                decision.query_contract = None
+                selection_recovery = "catalog_only"
             if decision.needs_clarification:
                 outcome.status = "clarification"
                 outcome.error = decision.clarification or "The available schema cannot answer this request reliably."
@@ -688,6 +702,7 @@ class TextToSQLEngine:
                 "confirmed_metric": locked_metric, "original_intent_review": review_status,
                 "generation_strategy": strategy, "symbolic_status": symbolic_reason,
                 "semantic_requirements": requirement_status,
+                "schema_selection_recovery": selection_recovery,
                 "semantic_obligation_check": "passed" if requirements is not None else "disabled",
                 "explicit_projection_count": projection_count,
                 "aggregate_lineage_check": "direct_filtered_left_join",
