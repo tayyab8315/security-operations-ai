@@ -1,6 +1,31 @@
 // Typed API client for the FastAPI backend. Shapes mirror the backend
 // response models exactly (backend/app/api/*, app/workflows/graph.py).
 
+export interface CompanyContext {
+  id: string
+  name: string
+  industry: string
+  version: number
+  assistant_title: string
+  onboarding_enabled: boolean
+}
+export interface CompanyCandidate {
+  id: string
+  name: string
+  industry: string
+  tables: number
+  proposal_ready: boolean
+  review_ready: boolean
+  configuration_checked: boolean
+  activation_allowed: boolean
+}
+export interface CandidateDetail {
+  summary: CompanyCandidate
+  catalog_sha256: string
+  schema: Record<string, unknown>
+  proposal: { business_domains: string[]; entities: Record<string, { rule: unknown }>; metric_entities: Record<string, string>; review_questions: string[] } | null
+}
+
 export interface Me {
   id: number
   email: string
@@ -175,6 +200,11 @@ export const api = {
     return body
   },
   me: () => request<Me>('/api/auth/me'),
+  companyContext: () => request<CompanyContext>('/api/company/context'),
+  companyCandidates: () => request<{ candidates: CompanyCandidate[] }>('/api/company/candidates'),
+  companyCandidate: (id: string) => request<CandidateDetail>('/api/company/candidates/' + encodeURIComponent(id)),
+  reviewCompanyCandidate: (id: string, body: Record<string, unknown>) =>
+    request<{ state: string; activation_allowed: boolean }>('/api/company/candidates/' + encodeURIComponent(id) + '/review', { method: 'POST', body: JSON.stringify(body) }),
 
   benchmarkCases: () => request<{ cases: BenchmarkCase[] }>('/api/benchmark/cases'),
   benchmarkRun: (id: string) => request<BenchmarkResult>(

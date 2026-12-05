@@ -1,4 +1,7 @@
 import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { api } from './lib/api'
+import Onboarding from './pages/Onboarding'
 import { useAuth } from './lib/auth'
 import Login from './pages/Login'
 import Chat from './pages/Chat'
@@ -7,7 +10,7 @@ import Analysis from './pages/Analysis'
 import Admin from './pages/Admin'
 import Benchmark from './pages/Benchmark'
 
-type View = 'chat' | 'documents' | 'analysis' | 'admin' | 'benchmark'
+type View = 'chat' | 'documents' | 'analysis' | 'admin' | 'benchmark' | 'onboarding'
 
 const NAV: Array<{ key: View; label: string; adminOnly?: boolean }> = [
   { key: 'chat', label: 'Chat' },
@@ -15,11 +18,13 @@ const NAV: Array<{ key: View; label: string; adminOnly?: boolean }> = [
   { key: 'analysis', label: 'Spreadsheet analysis' },
   { key: 'admin', label: 'Admin', adminOnly: true },
   { key: 'benchmark', label: 'Benchmark', adminOnly: true },
+  { key: 'onboarding', label: 'Company setup', adminOnly: true },
 ]
 
 export default function App() {
   const { user, loading, logout } = useAuth()
   const [view, setView] = useState<View>('chat')
+  const company = useQuery({ queryKey: ['company-context', user?.id], queryFn: api.companyContext, enabled: !!user })
 
   if (loading) {
     return (
@@ -35,9 +40,9 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <span className="brand">Security Assistant</span>
+        <span className="brand">{company.data?.assistant_title ?? "Company Assistant"}</span>
         <nav aria-label="Main">
-          {NAV.filter((n) => !n.adminOnly || user.role === 'admin').map((n) => (
+          {NAV.filter((n) => (!n.adminOnly || user.role === 'admin') && (n.key !== 'onboarding' || company.data?.onboarding_enabled)).map((n) => (
             <button
               key={n.key}
               className={view === n.key ? 'active' : ''}
@@ -59,6 +64,7 @@ export default function App() {
         {view === 'analysis' && <Analysis />}
         {view === 'admin' && user.role === 'admin' && <Admin />}
         {view === 'benchmark' && user.role === 'admin' && <Benchmark />}
+        {view === 'onboarding' && user.role === 'admin' && company.data?.onboarding_enabled && <Onboarding />}
       </div>
     </div>
   )
