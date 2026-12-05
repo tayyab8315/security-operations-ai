@@ -322,6 +322,8 @@ CONTRACT_INSTRUCTIONS = (
     "Include exactly the requested output fields in requested order. Never add a filter or join "
     "not required by the question or approved business definition. If ANY requested operation cannot be "
     "expressed (e.g. group by non-root attributes, ranking, arithmetic across metrics, OR, complex comparisons, "
-    "window functions, ordering, limit, ambiguous joins), set query_contract=null rather than omit it. "
+    "window functions, ordering, limit, percentages, ratios, arithmetic or ambiguous joins), set query_contract=null rather than omit it. "
+    "A COUNT of guards must reach users and use Person(kind=guard); counting an attendance or assignment user_id alone does not establish guard eligibility. "
+    "Do not approximate a percentage with an average or ratio. "
     "For a known unrestricted simple_metric, query_contract may be null. "
 )

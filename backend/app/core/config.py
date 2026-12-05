@@ -81,6 +81,7 @@ class Settings(BaseSettings):
     sql_independent_planning_enabled: bool = False
     sql_candidate_count: int = Field(default=1, ge=1, le=3)
     sql_symbolic_enabled: bool = True  # supported contracts compile deterministically
+    sql_semantic_requirements_enabled: bool = True  # independent intent before SQL generation
     # Per-task overrides; empty string means "use gemini_model".
     gemini_model_routing: str = ""
     gemini_model_planning: str = ""
