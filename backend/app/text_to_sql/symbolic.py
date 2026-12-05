@@ -17,6 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, Stri
 
 from app.semantic_layer.definitions import SYNTHETIC_STATUS_COLUMNS, STATUS_VOCABULARIES
 from app.semantic_layer.metrics import METRICS
+from app.company.entity_rules import get_entity_rules, legacy_entity, check_rule_catalog
 from app.text_to_sql.plan import PlanAndSQL, QueryPlan
 
 Scalar = StrictInt | StrictFloat | StrictStr
@@ -50,6 +51,7 @@ class Step(StrictModel):
     foreign_key_side: Literal["previous", "next"]
     foreign_key_columns: list[str] = Field(default_factory=list, max_length=8)
     person: Person | None = None
+    entity_id: str | None = None
 
 
 class Relation(StrictModel):
@@ -75,6 +77,7 @@ class Output(StrictModel):
 class QueryContract(StrictModel):
     root: str
     person: Person | None = None
+    entity_id: str | None = None
     mode: Literal["root_rows", "root_aggregate"]
     filters: list[Predicate] = Field(default_factory=list, max_length=24)
     existence: list[Existence] = Field(default_factory=list, max_length=12)
@@ -107,9 +110,10 @@ def literal(value):
 
 
 class Compiler:
-    def __init__(self, catalog, view):
+    def __init__(self, catalog, view, *, entity_rules=None):
         self.catalog = catalog
         self.view = view
+        self.entity_rules = get_entity_rules() if entity_rules is None else entity_rules
         self.tables = set()
 
     def table(self, name):
@@ -130,18 +134,25 @@ class Compiler:
             raise UnsupportedContract("Synthetic status has no confirmed meaning")
         return aliases[column.step] + "." + name
 
-    def person_filters(self, names, aliases, index, person):
-        if person is None:
+    def entity_filters(self, names, aliases, index, entity_id, person=None):
+        if person is not None:
+            legacy = legacy_entity(person.kind, person.employment)
+            if entity_id is not None and entity_id != legacy:
+                raise UnsupportedContract("Conflicting entity selections")
+            entity_id = legacy
+        if entity_id is None:
             return []
-        if names[index] != "users":
-            raise UnsupportedContract("Person semantics require users table")
-        result = []
-        if person.kind == "guard":
-            result.append(self.column(names, aliases, Column(step=index, name="role_id")) + " = " +
-                          literal(METRICS["active_guard_count"]["filters"]["role_id"]))
-        if person.employment != "any":
-            result.append(self.column(names, aliases, Column(step=index, name="status")) + " = " +
-                          literal(METRICS["active_employee_count"]["filters"]["status"] if person.employment == "employed" else 0))
+        rule = self.entity_rules.get(entity_id)
+        if rule is None or names[index] != rule.table:
+            raise UnsupportedContract("Entity does not match the selected table")
+        check_rule_catalog(rule, self.catalog)
+        result = [self.column(names, aliases, Column(step=index, name=col)) + " = " + literal(value)
+                  for col, value in rule.filters.items()]
+        if rule.related:
+            # Do not guess the relevant child scope. The model must use a
+            # base entity and explicit related path for grouped measures,
+            # or use the dynamic generator and independent obligation.
+            raise UnsupportedContract("Related entity requires explicit path or dynamic SQL")
         return result
 
     def predicate(self, names, aliases, predicate, *, related=False):
@@ -205,7 +216,7 @@ class Compiler:
                 conditions.append(on)
             else:
                 sources += f" JOIN {names[i]} {aliases[i]} ON {on}"
-            conditions.extend(self.person_filters(names, aliases, i, step.person))
+            conditions.extend(self.entity_filters(names, aliases, i, step.entity_id, step.person))
         conditions.extend(self.predicate(names, aliases, pred, related=True) for pred in relation.filters)
         return names, aliases, sources + " WHERE " + " AND ".join(conditions)
 
@@ -268,7 +279,7 @@ class Compiler:
         aliases = [o.alias.casefold() for o in contract.outputs]
         if len(aliases) != len(set(aliases)):
             raise UnsupportedContract("Duplicate output aliases")
-        conditions = self.person_filters([root], ["r"], 0, contract.person)
+        conditions = self.entity_filters([root], ["r"], 0, contract.entity_id, contract.person)
         conditions.extend(self.predicate([root], ["r"], pred) for pred in contract.filters)
         for exists in contract.existence:
             _, _, tail = self.relation(root, exists.relation)
@@ -282,8 +293,8 @@ class Compiler:
         return PlanAndSQL(plan=plan, sql=sql)
 
 
-def compile_contract(contract, catalog, view):
-    return Compiler(catalog, view).compile(QueryContract.model_validate(contract))
+def compile_contract(contract, catalog, view, *, entity_rules=None):
+    return Compiler(catalog, view, entity_rules=entity_rules).compile(QueryContract.model_validate(contract))
 
 
 def compile_confirmed_metric(metric, catalog, view):
@@ -316,14 +327,14 @@ CONTRACT_INSTRUCTIONS = (
     "A column step of 0 refers to root; steps 1..N refer to successive related tables. "
     "Every relationship step names its exact table and the side owning the declared foreign key "
     "(previous or next), and all FK columns if ambiguous. Relation filters constrain related rows only. "
-    "Use Person(kind=guard, employment=any/employed/former) wherever a users row must represent a guard; "
-    "use employee for employee state. For deployed guards include explicit assignment status deployed "
-    "and the guard's employed state. Preserve zero related counts via correlated aggregation. "
+    "Set entity_id to an approved entity on the root or relationship step whose table matches its definition. "
+    "For entities requiring related records, use the base entity and explicit approved related path and filters, "
+    "or fall back to dynamic SQL when the relationship cannot be represented. Preserve zero related counts via correlated aggregation. "
     "Include exactly the requested output fields in requested order. Never add a filter or join "
     "not required by the question or approved business definition. If ANY requested operation cannot be "
     "expressed (e.g. group by non-root attributes, ranking, arithmetic across metrics, OR, complex comparisons, "
     "window functions, ordering, limit, percentages, ratios, arithmetic or ambiguous joins), set query_contract=null rather than omit it. "
-    "A COUNT of guards must reach users and use Person(kind=guard); counting an attendance or assignment user_id alone does not establish guard eligibility. "
+    "A COUNT of an approved entity must use its eligible key and required filters, not an unrelated event key. "
     "Do not approximate a percentage with an average or ratio. "
     "For a known unrestricted simple_metric, query_contract may be null. "
 )

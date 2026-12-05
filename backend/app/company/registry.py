@@ -12,6 +12,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.core.config import PROJECT_ROOT, get_settings
+from app.company.entity_rules import EntityRule, Identifier
 
 BUNDLED = PROJECT_ROOT / "company_profiles/security_company/profile.json"
 
@@ -48,6 +49,9 @@ class CompanyProfile(BaseModel):
     benchmark_path: str | None = None
     definitions: list[dict]
     metrics: dict[str, dict]
+    entity_rules: dict[Identifier, EntityRule] = Field(default_factory=dict)
+    legacy_person_entities: dict[str, str] = Field(default_factory=dict)
+    metric_entities: dict[str, str] = Field(default_factory=dict)
     status_vocabularies: dict[str, dict]
     synthetic_status_columns: list[str]
     term_table_synonyms: dict[str, list[str]]
@@ -66,6 +70,10 @@ class CompanyProfile(BaseModel):
                 raise ValueError("Incomplete business definition")
             if rule["provenance"] not in ("CONFIRMED", "INFERRED", "UNCONFIRMED"):
                 raise ValueError("Invalid business definition provenance")
+        if not set(self.legacy_person_entities.values()).issubset(self.entity_rules):
+            raise ValueError("Unknown compatibility entity")
+        if not set(self.metric_entities).issubset(self.metrics) or not set(self.metric_entities.values()).issubset(self.entity_rules):
+            raise ValueError("Unknown metric/entity mapping")
         return self
 
     def public_context(self):
@@ -88,7 +96,8 @@ def validate_runtime(profile: CompanyProfile):
     baseline = read_profile(BUNDLED)
     fields = ("definitions", "metrics", "status_vocabularies", "synthetic_status_columns",
               "term_table_synonyms", "role_table_groups", "row_scope", "prompt_rules",
-              "catalog_path", "examples_path", "benchmark_path", "business_domains", "industry")
+              "catalog_path", "examples_path", "benchmark_path", "business_domains", "industry",
+              "entity_rules", "legacy_person_entities", "metric_entities")
     if any(getattr(profile, field) != getattr(baseline, field) for field in fields):
         raise ValueError("Profile policy differs from the reviewed security runtime; generic activation is pending")
 

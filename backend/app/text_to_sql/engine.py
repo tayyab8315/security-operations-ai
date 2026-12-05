@@ -42,7 +42,7 @@ from app.text_to_sql.schema_selection import (
 from app.text_to_sql.plan import PlanAndSQL, QueryPlan
 from app.text_to_sql.symbolic import compile_contract, compile_confirmed_metric
 from app.text_to_sql.requirements import (
-    Requirements, requirement_messages, semantic_requirement_errors, projection_count as required_projection_count,
+    Requirements, requirement_messages, semantic_requirement_errors, check_registered_requirements, projection_count as required_projection_count,
 )
 from app.text_to_sql.validator import validate_sql
 from app.text_to_sql.correctness import semantic_count_errors, aggregate_lineage_errors
@@ -387,7 +387,7 @@ class TextToSQLEngine:
                 extracted = decide(call=lambda prompt: self._call_llm(prompt, task="planning"),
                     messages=requirement_messages(question, original_question=original_question,
                         previous_questions=previous_questions or [], previous_clarification=previous_clarification),
-                    model=Requirements, stage="semantic_requirements")
+                    model=Requirements, stage="semantic_requirements", check=check_registered_requirements)
                 requirements = extracted.value
                 requirement_status = "repaired" if extracted.repaired else "extracted"
             except DecisionFailure as exc:
@@ -607,7 +607,7 @@ class TextToSQLEngine:
                 failure_codes = obligation_errors
                 correction = ("Independent semantic requirements not proven: " + "; ".join(obligation_errors)
                               + ". Repair the actual affected output or row filter; use eligible users keys, "
-                                "confirmed role/employment predicates within each relevant count, "
+                                "approved entity predicates within each relevant count, "
                                 "and multiply percentage ratios by 100. Never add output fields.")
                 pending = []  # do not retry stale candidates without feedback
                 continue

@@ -10,6 +10,7 @@ import re
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.semantic_layer.definitions import DEFINITIONS
 from app.company.registry import get_company_profile
+from app.company.entity_rules import rule_payload
 from app.semantic_layer.metrics import MetricId, METRICS, confirmed_metric
 from app.text_to_sql.linking import LinkedSchema, _join_path
 from app.text_to_sql.symbolic import QueryContract, CONTRACT_INSTRUCTIONS
@@ -86,6 +87,7 @@ def selection_messages(question, metadata, definitions, correction=None, *, orig
             {"role": "user", "content": json.dumps({"question": question, "authorized_catalog": metadata,
                  "business_definitions": definitions, "previous_validation_error": correction,
                  "company_context": get_company_profile().public_context(),
+                 "approved_entities": rule_payload(),
                  "original_question": original_question or question, "advisory_intent": data_intent or {},
                  "previous_user_questions": previous_questions or [], "previous_clarification": previous_clarification,
                  "response_language": response_language, "confirmed_metrics": METRICS,

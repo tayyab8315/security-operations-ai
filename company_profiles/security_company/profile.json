@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "security_company",
-  "version": 1,
+  "version": 2,
   "state": "approved",
   "runtime": "security_v1",
   "name": "Security Company",
@@ -598,5 +598,98 @@
     "routing": "A question such as how many guards are deployed implicitly concerns the company, unlike what is a security guard or how many guards does another company employ. Active (still employed) is not deployed; do not add deployment unless explicitly requested or inherited from a genuine follow-up.",
     "schema_selection": "Active guards are not necessarily deployed. A deployed-guard measure per shift, site, customer, or inside a vacancy formula is NOT an unrestricted scalar metric. Do not equate a shift's active status with being available for a worker to take.",
     "sql_generation": "An active or published shift is not necessarily open for a worker to take. A guard has users.role_id = 3; a deployed guard additionally requires users.status = 1 and shift_assignments.status = 'deployed'. Count distinct people across assignments. Active guard count includes unassigned active guards. People and sites are identified by their name columns (users.name, sites.name): when a question names a person or site, match it with = on the name column using the supplied question; do NOT ask for clarification about such a name."
+  },
+  "entity_rules": {
+    "guard": {
+      "description": "A guard, irrespective of employment status. Count guards, not attendance or assignment records.",
+      "table": "users",
+      "key": "user_id",
+      "filters": {
+        "role_id": 3
+      },
+      "unrestricted_columns": [
+        "status"
+      ]
+    },
+    "active_guard": {
+      "description": "A still-employed guard, whether assigned or not.",
+      "table": "users",
+      "key": "user_id",
+      "filters": {
+        "role_id": 3,
+        "status": 1
+      }
+    },
+    "former_guard": {
+      "description": "A guard who has left.",
+      "table": "users",
+      "key": "user_id",
+      "filters": {
+        "role_id": 3,
+        "status": 0
+      }
+    },
+    "employee": {
+      "description": "An employee without employment restriction.",
+      "table": "users",
+      "key": "user_id",
+      "unrestricted_columns": [
+        "status"
+      ]
+    },
+    "active_employee": {
+      "description": "An employee still with the company, including probation.",
+      "table": "users",
+      "key": "user_id",
+      "filters": {
+        "status": 1
+      }
+    },
+    "former_employee": {
+      "description": "An employee who has left.",
+      "table": "users",
+      "key": "user_id",
+      "filters": {
+        "status": 0
+      }
+    },
+    "deployed_guard": {
+      "description": "A still-employed guard with a deployed assignment; distinct people across assignments.",
+      "table": "users",
+      "key": "user_id",
+      "filters": {
+        "role_id": 3,
+        "status": 1
+      },
+      "related": {
+        "table": "shift_assignments",
+        "foreign_key": "user_id",
+        "filters": {
+          "status": "deployed"
+        }
+      }
+    },
+    "active_customer": {
+      "description": "A customer with confirmed active numeric status.",
+      "table": "customers",
+      "key": "customer_id",
+      "filters": {
+        "status": 1
+      }
+    }
+  },
+  "legacy_person_entities": {
+    "guard:any": "guard",
+    "guard:employed": "active_guard",
+    "guard:former": "former_guard",
+    "guard:deployed": "deployed_guard",
+    "employee:any": "employee",
+    "employee:employed": "active_employee",
+    "employee:former": "former_employee"
+  },
+  "metric_entities": {
+    "active_guard_count": "active_guard",
+    "active_employee_count": "active_employee",
+    "deployed_guard_count": "deployed_guard"
   }
 }
