@@ -1,0 +1,602 @@
+{
+  "schema_version": 1,
+  "id": "security_company",
+  "version": 1,
+  "state": "approved",
+  "runtime": "security_v1",
+  "name": "Security Company",
+  "industry": "security services",
+  "assistant_title": "Enterprise Security Company AI Assistant",
+  "identity": "AI assistant for this security company, not a human; no biological sex or gender.",
+  "capabilities": {
+    "english": "I specialize in this security company's operations. I can help with authorized company records (guards, shifts, deployments, customers, sites, attendance, leave, payroll and invoices), company policies and uploaded documents, combined database/document questions, company-work drafts, and spreadsheet analysis through the Analysis page.",
+    "roman_urdu": "Main is security company ke operations ke liye specialized assistant hun. Main authorized company records (guards, shifts, deployments, customers, sites, attendance, leave, payroll aur invoices), company policies aur uploaded documents, combined questions, company ke kaam ke drafts aur Analysis page par spreadsheet analysis mein madad kar sakta hun.",
+    "urdu": "میں اس سیکیورٹی کمپنی کے امور کے لیے مخصوص اسسٹنٹ ہوں۔ میں مجاز کمپنی ریکارڈ، گارڈز، شفٹس، تعیناتی، گاہک، سائٹس، حاضری، چھٹی، پے رول، انوائسز، کمپنی پالیسیوں، دستاویزات، دفتری مسودوں اور Analysis صفحے پر اسپریڈشیٹ کے تجزیے میں مدد کر سکتا ہوں۔"
+  },
+  "business_domains": [
+    "guards",
+    "shifts",
+    "customers",
+    "sites",
+    "attendance",
+    "payroll",
+    "invoices",
+    "leave",
+    "deployments"
+  ],
+  "catalog_path": "docs/schema_catalog.json",
+  "examples_path": "backend/app/semantic_layer/verified_examples.json",
+  "benchmark_path": "backend/app/evaluation/questions.json",
+  "definitions": [
+    {
+      "term": "guard",
+      "aliases": [
+        "guards",
+        "security guard",
+        "security guards"
+      ],
+      "definition": "A row in users with role_id = 3 (roles.role_code = 'guard').",
+      "sql_hint": "users.role_id = 3",
+      "provenance": "CONFIRMED"
+    },
+    {
+      "term": "active guard",
+      "aliases": [
+        "active guards"
+      ],
+      "definition": "A guard who is still employed: users.role_id = 3 AND users.status = 1. users.status states whether the employee is still with the company (1 = still employed, 0 = has left). employment_status never overrides it.",
+      "sql_hint": "users.role_id = 3 AND users.status = 1",
+      "provenance": "CONFIRMED"
+    },
+    {
+      "term": "employee still employed",
+      "aliases": [
+        "active employee",
+        "active employees",
+        "current employees",
+        "employees still working",
+        "staff still employed"
+      ],
+      "definition": "users.status = 1 (still with the company). status = 0 means the employee has left.",
+      "sql_hint": "users.status = 1",
+      "provenance": "CONFIRMED"
+    },
+    {
+      "term": "employee who has left",
+      "aliases": [
+        "former employee",
+        "former employees",
+        "employees who left",
+        "left employees"
+      ],
+      "definition": "users.status = 0 (has left the company), regardless of employment_status.",
+      "sql_hint": "users.status = 0",
+      "provenance": "CONFIRMED"
+    },
+    {
+      "term": "employment stage",
+      "aliases": [
+        "employment status",
+        "probation",
+        "on probation"
+      ],
+      "definition": "users.employment_status is the current employment STAGE only: 'probation' or 'active' — both mean the person is working. 'probation' counts as employed/working. It never overrides users.status.",
+      "sql_hint": "users.employment_status IN ('probation', 'active')",
+      "provenance": "CONFIRMED"
+    },
+    {
+      "term": "deployed guard",
+      "aliases": [
+        "deployed guards",
+        "deployed"
+      ],
+      "definition": "A guard with a shift_assignments row whose status = 'deployed', counted only when the guard is still employed (users.status = 1). An assignment held by an employee who has left (status = 0) does NOT count.",
+      "sql_hint": "users.role_id = 3 AND shift_assignments.status = 'deployed' AND users.status = 1 (join on user_id)",
+      "provenance": "CONFIRMED"
+    },
+    {
+      "term": "open or available shift (business meaning unresolved)",
+      "aliases": [
+        "open shifts",
+        "available shifts",
+        "vacant shifts"
+      ],
+      "definition": "The meaning of a shift being open for a worker to take has not been confirmed. shifts.status is the active flag; shifts.publish_status is publication state; shifts.accepting_bids is a separate flag; shifts.required_headcount and the related assignment records may describe vacancies. These are distinct concepts. shifts.starts_at and shifts.ends_at may matter when the user specifies a time window. Do not assume one condition, combine them, or introduce time constraints without an explicit user definition or approved business rule. Ask which interpretation is intended if it affects the result.",
+      "sql_hint": "No confirmed predicate for open shift; ask for clarification unless user explicitly defines it.",
+      "provenance": "UNCONFIRMED"
+    },
+    {
+      "term": "numeric status rule",
+      "aliases": [
+        "status 1",
+        "status 0"
+      ],
+      "definition": "Across the whole database, numeric status columns use 1 = active / unblocked (positive state) and 0 = inactive / blocked (negative state).",
+      "sql_hint": "<status column> = 1 for the positive state",
+      "provenance": "CONFIRMED"
+    },
+    {
+      "term": "active site",
+      "aliases": [
+        "open site",
+        "active sites",
+        "open sites"
+      ],
+      "definition": "sites.status = 'open' (the only value present in the data).",
+      "sql_hint": "sites.status = 'open'",
+      "provenance": "INFERRED"
+    },
+    {
+      "term": "active customer",
+      "aliases": [
+        "active customers",
+        "active client",
+        "active clients"
+      ],
+      "definition": "customers.status = 1 (numeric status rule).",
+      "sql_hint": "customers.status = 1",
+      "provenance": "CONFIRMED"
+    },
+    {
+      "term": "invoice total",
+      "aliases": [
+        "total invoiced",
+        "invoice amount",
+        "total invoice amount"
+      ],
+      "definition": "invoice_runs.total_amount is the invoice total; amount_paid is what has been paid and payment_status is 'unpaid' for all current rows. NOTE: invoice_runs.status contains only synthetic placeholder values (synthetic_01..synthetic_10) in the test data — it has no business meaning and must not be filtered on as a business status.",
+      "sql_hint": "SUM(invoice_runs.total_amount)",
+      "provenance": "INFERRED"
+    },
+    {
+      "term": "payroll total",
+      "aliases": [
+        "total payroll",
+        "net payroll",
+        "total salary",
+        "total salaries"
+      ],
+      "definition": "payroll_runs.total_net is the net payroll of a run; total_gross is gross.",
+      "sql_hint": "SUM(payroll_runs.total_net)",
+      "provenance": "INFERRED"
+    },
+    {
+      "term": "leave balance",
+      "aliases": [
+        "leave balances",
+        "remaining leave",
+        "chhuti balance"
+      ],
+      "definition": "leave_balances.balance_days per user, leave type (leave_types.code: annual/sick/unpaid) and year.",
+      "sql_hint": "leave_balances joined to leave_types on leave_type_id",
+      "provenance": "INFERRED"
+    }
+  ],
+  "metrics": {
+    "active_guard_count": {
+      "description": "Count all guards still employed, whether assigned or not.",
+      "root": "users",
+      "filters": {
+        "role_id": 3,
+        "status": 1
+      },
+      "required_tables": [
+        "users"
+      ]
+    },
+    "active_employee_count": {
+      "description": "Count all employees still with the company.",
+      "root": "users",
+      "filters": {
+        "status": 1
+      },
+      "required_tables": [
+        "users"
+      ]
+    },
+    "deployed_guard_count": {
+      "description": "Count distinct still-employed guards with deployed assignments.",
+      "root": "users",
+      "filters": {
+        "role_id": 3,
+        "status": 1
+      },
+      "assignment_filters": {
+        "status": "deployed"
+      },
+      "required_tables": [
+        "users",
+        "shift_assignments"
+      ]
+    }
+  },
+  "status_vocabularies": {
+    "users.status": {
+      "values": [
+        0,
+        1
+      ],
+      "provenance": "CONFIRMED",
+      "meaning": "1 = still employed, 0 = has left"
+    },
+    "users.employment_status": {
+      "values": [
+        "active",
+        "probation"
+      ],
+      "provenance": "CONFIRMED",
+      "meaning": "employment stage; both mean working"
+    },
+    "customers.status": {
+      "values": [
+        0,
+        1
+      ],
+      "provenance": "CONFIRMED",
+      "meaning": "numeric status rule"
+    },
+    "shifts.status": {
+      "values": [
+        0,
+        1
+      ],
+      "provenance": "CONFIRMED",
+      "meaning": "numeric status rule"
+    },
+    "shifts.publish_status": {
+      "values": [
+        "published"
+      ],
+      "provenance": "INFERRED",
+      "meaning": "publication state"
+    },
+    "shift_assignments.status": {
+      "values": [
+        "deployed"
+      ],
+      "provenance": "CONFIRMED",
+      "meaning": "'deployed' is the only deployment signal"
+    },
+    "sites.status": {
+      "values": [
+        "open"
+      ],
+      "provenance": "INFERRED",
+      "meaning": "only value present"
+    },
+    "attendance_records.status": {
+      "values": [
+        "approved",
+        "closed",
+        "open",
+        "rejected"
+      ],
+      "provenance": "INFERRED",
+      "meaning": "attendance record state"
+    },
+    "leave_requests.status": {
+      "values": [
+        "approved",
+        "pending",
+        "rejected",
+        "cancelled"
+      ],
+      "provenance": "INFERRED",
+      "meaning": "leave approval state"
+    },
+    "leave_types.status": {
+      "values": [
+        0,
+        1
+      ],
+      "provenance": "CONFIRMED",
+      "meaning": "numeric status rule"
+    },
+    "invoice_runs.payment_status": {
+      "values": [
+        "unpaid"
+      ],
+      "provenance": "INFERRED",
+      "meaning": "only value present"
+    },
+    "payroll_runs.status": {
+      "values": [
+        "draft",
+        "finalized",
+        "void"
+      ],
+      "provenance": "INFERRED",
+      "meaning": "payroll run state"
+    },
+    "people_contracts.status": {
+      "values": [
+        "signed",
+        "draft",
+        "void"
+      ],
+      "provenance": "INFERRED",
+      "meaning": "contract state"
+    },
+    "people_documents.status": {
+      "values": [
+        "verified",
+        "uploaded",
+        "pending"
+      ],
+      "provenance": "INFERRED",
+      "meaning": "document verification state"
+    }
+  },
+  "synthetic_status_columns": [
+    "accounting_connections.status",
+    "accounting_export_jobs.status",
+    "compliance_overrides.status",
+    "credit_notes.status",
+    "inbox_messages.status",
+    "inbox_threads.status",
+    "invoice_runs.status",
+    "leave_approval_steps.status",
+    "patrol_runs.status",
+    "report_jobs.status",
+    "shift_bids.status",
+    "shift_swap_approval_steps.status",
+    "shift_swap_requests.status",
+    "site_documents.status",
+    "site_incidents.status",
+    "sos_incidents.status"
+  ],
+  "term_table_synonyms": {
+    "guard": [
+      "users",
+      "shift_assignments"
+    ],
+    "guards": [
+      "users",
+      "shift_assignments"
+    ],
+    "employee": [
+      "users"
+    ],
+    "employees": [
+      "users"
+    ],
+    "staff": [
+      "users"
+    ],
+    "mulazim": [
+      "users"
+    ],
+    "mulazimeen": [
+      "users"
+    ],
+    "worker": [
+      "users"
+    ],
+    "supervisor": [
+      "users"
+    ],
+    "deployed": [
+      "shift_assignments",
+      "users"
+    ],
+    "deployment": [
+      "shift_assignments"
+    ],
+    "shift": [
+      "shifts",
+      "shift_assignments"
+    ],
+    "shifts": [
+      "shifts",
+      "shift_assignments"
+    ],
+    "site": [
+      "sites"
+    ],
+    "sites": [
+      "sites"
+    ],
+    "customer": [
+      "customers",
+      "sites"
+    ],
+    "customers": [
+      "customers",
+      "sites"
+    ],
+    "client": [
+      "customers"
+    ],
+    "clients": [
+      "customers"
+    ],
+    "attendance": [
+      "attendance_records"
+    ],
+    "hazri": [
+      "attendance_records"
+    ],
+    "present": [
+      "attendance_records"
+    ],
+    "leave": [
+      "leave_requests",
+      "leave_balances",
+      "leave_types"
+    ],
+    "chhuti": [
+      "leave_requests",
+      "leave_balances",
+      "leave_types"
+    ],
+    "vacation": [
+      "leave_requests",
+      "leave_balances"
+    ],
+    "invoice": [
+      "invoice_runs",
+      "invoice_lines"
+    ],
+    "invoices": [
+      "invoice_runs",
+      "invoice_lines"
+    ],
+    "billing": [
+      "invoice_runs",
+      "invoice_lines"
+    ],
+    "payment": [
+      "invoice_payments",
+      "invoice_runs"
+    ],
+    "payments": [
+      "invoice_payments",
+      "invoice_runs"
+    ],
+    "payroll": [
+      "payroll_runs",
+      "payroll_lines"
+    ],
+    "salary": [
+      "payroll_runs",
+      "payroll_lines"
+    ],
+    "salaries": [
+      "payroll_runs",
+      "payroll_lines"
+    ],
+    "tankhwah": [
+      "payroll_runs",
+      "payroll_lines"
+    ],
+    "patrol": [
+      "patrol_assignments",
+      "patrol_runs",
+      "patrol_checkpoints"
+    ],
+    "incident": [
+      "site_incidents",
+      "sos_incidents"
+    ],
+    "incidents": [
+      "site_incidents",
+      "sos_incidents"
+    ],
+    "contract": [
+      "people_contracts"
+    ],
+    "contracts": [
+      "people_contracts"
+    ],
+    "document": [
+      "people_documents",
+      "site_documents"
+    ],
+    "documents": [
+      "people_documents",
+      "site_documents"
+    ],
+    "vehicle": [
+      "fleet_vehicles"
+    ],
+    "vehicles": [
+      "fleet_vehicles"
+    ],
+    "asset": [
+      "assets"
+    ],
+    "assets": [
+      "assets"
+    ],
+    "visitor": [
+      "visitor_logs",
+      "visitor_pre_registrations"
+    ],
+    "visitors": [
+      "visitor_logs",
+      "visitor_pre_registrations"
+    ],
+    "vendor": [
+      "vendors"
+    ],
+    "vendors": [
+      "vendors"
+    ],
+    "role": [
+      "roles"
+    ],
+    "roles": [
+      "roles"
+    ],
+    "probation": [
+      "users"
+    ]
+  },
+  "role_table_groups": {
+    "admin": "ALL",
+    "dispatcher": [
+      "users",
+      "roles",
+      "sites",
+      "customers",
+      "shifts",
+      "shift_assignments",
+      "shift_bids",
+      "shift_swap_requests",
+      "attendance_records",
+      "patrol_assignments",
+      "patrol_checkpoints",
+      "patrol_runs",
+      "patrol_scans",
+      "patrol_sequences",
+      "patrol_sequence_steps",
+      "site_incidents",
+      "site_incident_events",
+      "sos_incidents",
+      "sos_incident_events",
+      "worker_locations_current",
+      "worker_location_history",
+      "leave_requests",
+      "leave_balances",
+      "leave_types"
+    ],
+    "guard": [
+      "shifts",
+      "shift_assignments",
+      "shift_bids",
+      "sites",
+      "attendance_records",
+      "leave_requests",
+      "leave_balances",
+      "leave_types",
+      "patrol_assignments",
+      "patrol_checkpoints",
+      "patrol_runs",
+      "patrol_scans"
+    ],
+    "client": [
+      "sites",
+      "customers",
+      "site_incidents",
+      "site_health_snapshots",
+      "invoice_runs",
+      "invoice_lines",
+      "people_contracts"
+    ]
+  },
+  "row_scope": {
+    "role": "guard",
+    "tables": [
+      "attendance_records",
+      "leave_requests",
+      "leave_balances",
+      "shift_assignments"
+    ],
+    "column": "user_id"
+  },
+  "prompt_rules": {
+    "routing": "A question such as how many guards are deployed implicitly concerns the company, unlike what is a security guard or how many guards does another company employ. Active (still employed) is not deployed; do not add deployment unless explicitly requested or inherited from a genuine follow-up.",
+    "schema_selection": "Active guards are not necessarily deployed. A deployed-guard measure per shift, site, customer, or inside a vacancy formula is NOT an unrestricted scalar metric. Do not equate a shift's active status with being available for a worker to take.",
+    "sql_generation": "An active or published shift is not necessarily open for a worker to take. A guard has users.role_id = 3; a deployed guard additionally requires users.status = 1 and shift_assignments.status = 'deployed'. Count distinct people across assignments. Active guard count includes unassigned active guards. People and sites are identified by their name columns (users.name, sites.name): when a question names a person or site, match it with = on the name column using the supplied question; do NOT ask for clarification about such a name."
+  }
+}

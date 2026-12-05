@@ -98,6 +98,7 @@ class Settings(BaseSettings):
     # explicitly requests more. See docs/gemini_provider.md.
     gemini_max_tokens: int = 2048
 
+    company_profile_path: str = "company_profiles/security_company/profile.json"
     schema_catalog_path: str = "docs/schema_catalog.json"
     schema_semantic_enabled: bool = True
     schema_min_semantic_score: float = 0.30

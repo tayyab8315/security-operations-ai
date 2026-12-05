@@ -9,7 +9,7 @@ from collections import Counter
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
 import json
-from pathlib import Path
+from app.company.registry import get_company_profile, resolve_path
 
 from app.database.models import Role
 from app.execution.service import execute_sql
@@ -18,7 +18,10 @@ from app.text_to_sql.validator import validate_sql
 
 @lru_cache(maxsize=1)
 def cases():
-    entries = json.loads(Path(__file__).with_name("questions.json").read_text(encoding="utf-8"))
+    path = get_company_profile().benchmark_path
+    if path is None:
+        raise RuntimeError("No reviewed benchmark configured for this company")
+    entries = json.loads(resolve_path(path).read_text(encoding="utf-8"))
     if len(entries) != 100 or len({case["id"] for case in entries}) != 100:
         raise RuntimeError("Invalid benchmark manifest")
     return {case["id"]: case for case in entries}

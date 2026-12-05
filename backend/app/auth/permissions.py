@@ -27,27 +27,12 @@ from app.database.models import Role
 HARD_DENY_NAME_PARTS = ("password", "token", "secret")
 HARD_DENY_CATEGORIES = {"password/credential", "token"}
 
-# Business-table groups per role (table names from the original database).
+# Role policies from the approved company profile; unknown roles still deny.
+from app.company.registry import get_company_profile
+
 ROLE_TABLE_GROUPS: dict[Role, set[str] | str] = {
-    Role.admin: "ALL",
-    Role.dispatcher: {
-        "users", "roles", "sites", "customers", "shifts", "shift_assignments",
-        "shift_bids", "shift_swap_requests", "attendance_records",
-        "patrol_assignments", "patrol_checkpoints", "patrol_runs", "patrol_scans",
-        "patrol_sequences", "patrol_sequence_steps", "site_incidents",
-        "site_incident_events", "sos_incidents", "sos_incident_events",
-        "worker_locations_current", "worker_location_history",
-        "leave_requests", "leave_balances", "leave_types",
-    },
-    Role.guard: {
-        "shifts", "shift_assignments", "shift_bids", "sites",
-        "attendance_records", "leave_requests", "leave_balances", "leave_types",
-        "patrol_assignments", "patrol_checkpoints", "patrol_runs", "patrol_scans",
-    },
-    Role.client: {
-        "sites", "customers", "site_incidents", "site_health_snapshots",
-        "invoice_runs", "invoice_lines", "people_contracts",
-    },
+    Role(role): ("ALL" if tables == "ALL" else set(tables))
+    for role, tables in get_company_profile().role_table_groups.items()
 }
 
 

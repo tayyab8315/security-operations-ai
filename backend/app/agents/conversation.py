@@ -3,9 +3,10 @@ import json
 
 from app.core.errors import AppError
 from app.workflows import intent
+from app.company.registry import get_company_profile
 
 FACTS = {
-    "identity": "AI assistant for this security company, not a human; no biological sex or gender.",
+    "identity": get_company_profile().identity,
     "capabilities": intent.CAPABILITIES["english"],
     "limitations": "Only authorized company operations and workplace drafts; no unrelated general knowledge, external search, sending messages, record changes, private secrets or invented capabilities.",
 }

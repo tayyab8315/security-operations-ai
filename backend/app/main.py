@@ -21,6 +21,7 @@ from app.api.query import router as query_router
 from app.auth.deps import CurrentUser, get_current_user
 from app.auth.router import router as auth_router
 from app.core.cache import redis_health
+from app.company.registry import get_company_profile
 from app.core.errors import AppError
 from app.core.logging import configure_logging, get_logger
 from app.core.vector import qdrant_health
@@ -69,7 +70,7 @@ def create_app() -> FastAPI:
         yield
 
     app = FastAPI(
-        title="Enterprise Security Company AI Assistant",
+        title=get_company_profile().assistant_title,
         version="0.2.0",
         lifespan=lifespan,
     )

@@ -4,24 +4,9 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 MetricId = Literal["active_guard_count", "active_employee_count", "deployed_guard_count"]
 
-METRICS = {
-    "active_guard_count": {
-        "description": "Count all guards still employed, whether assigned or not.",
-        "root": "users", "filters": {"role_id": 3, "status": 1},
-        "required_tables": ["users"],
-    },
-    "active_employee_count": {
-        "description": "Count all employees still with the company.",
-        "root": "users", "filters": {"status": 1},
-        "required_tables": ["users"],
-    },
-    "deployed_guard_count": {
-        "description": "Count distinct still-employed guards with deployed assignments.",
-        "root": "users", "filters": {"role_id": 3, "status": 1},
-        "assignment_filters": {"status": "deployed"},
-        "required_tables": ["users", "shift_assignments"],
-    },
-}
+from app.company.registry import get_company_profile
+
+METRICS = get_company_profile().metrics
 
 
 def confirmed_metric(value):

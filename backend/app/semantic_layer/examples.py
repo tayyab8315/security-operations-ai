@@ -12,9 +12,7 @@ from __future__ import annotations
 import json
 import re
 from functools import lru_cache
-from pathlib import Path
-
-_PATH = Path(__file__).with_name("verified_examples.json")
+from app.company.registry import get_company_profile, resolve_path
 _TOKEN = re.compile(r"[^\W]+", re.UNICODE)
 
 
@@ -24,7 +22,10 @@ def _tokens(text: str) -> set[str]:
 
 @lru_cache
 def load_examples() -> list[dict]:
-    data = json.loads(_PATH.read_text(encoding="utf-8"))
+    path = get_company_profile().examples_path
+    if path is None:
+        return []
+    data = json.loads(resolve_path(path).read_text(encoding="utf-8"))
     return data.get("examples", [])
 
 
