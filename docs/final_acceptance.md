@@ -90,3 +90,21 @@ production or modifies settings.
 No claim of 99% or production readiness is justified without the actual
 evidence. Keep private benchmark exports, semantic reviews, DB credentials
 and customer data out of Git.
+
+## Durable live benchmark runner
+
+With the actual backend running locally, an administrator can run the same
+benchmark API without keeping a browser tab open. This makes real model
+calls and persists confidential result data. Use a new filename per run.
+The password is read interactively; it is not printed or saved. The runner
+checkpoints every first attempt and stops on detected provider/transport
+failures rather than retrying an ambiguous request. It never approves a
+release. A interrupted suite remains incomplete and cannot pass the gate.
+
+    .venv/bin/python scripts/acceptance/live_benchmark.py \
+      --email admin@security-assistant.local \
+      --output storage/private/security-acceptance.json \
+      --confirm-live-model-calls
+
+The same command works in a separate generic pilot with its own admin email.
+Run each company with its own manifest and independent semantic reviews.
