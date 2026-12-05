@@ -58,6 +58,7 @@ class CompanyProfile(BaseModel):
     role_table_groups: dict[str, Literal["ALL"] | list[str]]
     row_scope: RowScope | None
     row_policies: dict[str, dict[Identifier, Identifier]] = Field(default_factory=dict)
+    column_grants: dict[str, dict[Identifier, list[Identifier]]] | None = None
     prompt_rules: PromptRules
 
     @model_validator(mode="after")
@@ -84,6 +85,15 @@ class CompanyProfile(BaseModel):
                 raise ValueError("Metric filters differ from entity metadata")
             if self.metrics[metric].get("assignment_filters", {}) != (rule.related.filters if rule.related else {}):
                 raise ValueError("Metric related filters differ from entity metadata")
+        if self.column_grants is not None:
+            if set(self.column_grants) != set(self.role_table_groups):
+                raise ValueError("Explicit grants must cover exactly configured roles")
+            for role, grants in self.column_grants.items():
+                tables = self.role_table_groups[role]
+                if tables == "ALL" or set(tables) != set(grants):
+                    raise ValueError("Explicit grants require exact table permissions")
+                if any(not columns or len(set(columns)) != len(columns) for columns in grants.values()):
+                    raise ValueError("Empty or duplicate column grants")
         for role, policies in self.row_policies.items():
             tables = self.role_table_groups.get(role)
             if tables is None or (tables != "ALL" and not set(policies).issubset(tables)):
@@ -114,7 +124,7 @@ def validate_runtime(profile: CompanyProfile):
     fields = ("definitions", "metrics", "status_vocabularies", "synthetic_status_columns",
               "term_table_synonyms", "role_table_groups", "row_scope", "prompt_rules",
               "catalog_path", "examples_path", "benchmark_path", "business_domains", "industry",
-              "entity_rules", "legacy_person_entities", "metric_entities", "row_policies")
+              "entity_rules", "legacy_person_entities", "metric_entities", "row_policies", "column_grants")
     if any(getattr(profile, field) != getattr(baseline, field) for field in fields):
         raise ValueError("Profile policy differs from the reviewed security runtime; generic activation is pending")
 

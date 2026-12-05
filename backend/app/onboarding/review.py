@@ -93,7 +93,7 @@ def build_reviewed_candidate(profile, raw, data, review):
         entity_rules={k:v.model_dump() for k,v in review.entity_rules.items()},
         metric_entities=review.metric_entities,metrics=metrics,
         role_table_groups={role:list(grants) for role,grants in review.column_grants.items()},
-        row_policies=review.row_policies)
+        row_policies=review.row_policies, column_grants=review.column_grants)
     # Validate structural profile, but keep state=draft and runtime=generic_pending.
     candidate = CompanyProfile.model_validate(candidate)
     return {"state":"reviewed_inactive","catalog_sha256":review.catalog_sha256,

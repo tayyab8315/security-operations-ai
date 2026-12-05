@@ -18,7 +18,7 @@ import json
 from dataclasses import dataclass, field
 from functools import lru_cache
 
-from app.auth.permissions import ROLE_TABLE_GROUPS, load_catalog_index
+from app.auth.permissions import check_column_access, check_table_access, load_catalog_index
 from app.core.config import get_settings
 from app.database.models import Role
 
@@ -90,17 +90,13 @@ class Catalog:
         return [
             c
             for c in info.columns
-            if not index.is_hard_denied(table, c.name)
-            and (role == Role.admin or not index.is_sensitive(table, c.name))
+            if check_column_access(role, table, c.name, index).allowed
         ]
 
     def role_can_access_table(self, role: Role, table: str) -> bool:
         if table not in self.tables:
             return False
-        group = ROLE_TABLE_GROUPS.get(role)
-        if group is None:
-            return False
-        return group == "ALL" or table in group  # type: ignore[operator]
+        return check_table_access(role, table).allowed
 
     def filtered_schema(self, role: Role, tables: list[str]) -> dict:
         """Permission-filtered schema for the given tables only."""

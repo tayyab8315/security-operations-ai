@@ -26,6 +26,7 @@ from app.database.models import Role
 
 HARD_DENY_NAME_PARTS = ("password", "token", "secret")
 HARD_DENY_CATEGORIES = {"password/credential", "token"}
+EXPLICIT_DENY_NAME_PARTS = ("password", "token", "secret", "credential", "api_key", "private_key")
 
 # Role policies from the approved company profile; unknown roles still deny.
 from app.company.registry import get_company_profile
@@ -46,6 +47,9 @@ class Decision:
 class CatalogIndex:
     tables: set[str] = field(default_factory=set)
     sensitive: dict[str, dict[str, str]] = field(default_factory=dict)  # table -> col -> category
+    columns: dict[str, set[str]] = field(default_factory=dict)
+    column_grants: dict[str, dict[str, list[str]]] | None = None
+    role_groups: dict[str, set[str] | str] | None = None
 
     def is_hard_denied(self, table: str, column: str) -> bool:
         low = column.lower()
@@ -62,10 +66,16 @@ class CatalogIndex:
 def load_catalog_index() -> CatalogIndex:
     path = get_settings().catalog_file
     data = json.loads(path.read_text(encoding="utf-8"))
-    index = CatalogIndex()
+    return catalog_index_from_data(data, get_company_profile())
+
+
+def catalog_index_from_data(data, profile):
+    index = CatalogIndex(column_grants=profile.column_grants,
+                         role_groups={r: ("ALL" if t == "ALL" else set(t)) for r,t in profile.role_table_groups.items()})
     for table in data.get("tables", []):
         name = table["name"]
         index.tables.add(name)
+        index.columns[name] = {c["name"] for c in table.get("columns", [])}
         for col in table.get("columns", []):
             flag = col.get("sensitive") or {}
             if flag.get("sensitive"):
@@ -77,7 +87,8 @@ def check_table_access(role: Role, table: str, index: CatalogIndex | None = None
     index = index or load_catalog_index()
     if table not in index.tables:
         return Decision(False, f"unknown table: {table}")
-    group = ROLE_TABLE_GROUPS.get(role)
+    groups = index.role_groups if index.role_groups is not None else ROLE_TABLE_GROUPS
+    group = groups.get(role.value)
     if group is None:
         return Decision(False, f"unknown role: {role}")
     if group == "ALL" or table in group:  # type: ignore[operator]
@@ -92,8 +103,20 @@ def check_column_access(
     table_decision = check_table_access(role, table, index)
     if not table_decision.allowed:
         return table_decision
+    if table in index.columns and column not in index.columns[table]:
+        return Decision(False, "unknown column")
     if index.is_hard_denied(table, column):
         return Decision(False, f"column {table}.{column} is credential/token material: denied for all roles")
+    if index.column_grants is not None:
+        if any(p in column.lower() or p in table.lower() for p in EXPLICIT_DENY_NAME_PARTS):
+            return Decision(False, "credential-like identifier denied")
+        if column not in index.column_grants.get(role.value, {}).get(table, []):
+            return Decision(False, "column not explicitly granted")
+        # Explicit grants are reviewed per role, including columns originally
+        # flagged unreviewed. Hard-denied categories above always win.
+        return Decision(True)
+    if index.sensitive.get(table, {}).get(column) == "unreviewed":
+        return Decision(False, "unreviewed column")
     if index.is_sensitive(table, column) and role != Role.admin:
         return Decision(False, f"column {table}.{column} is sensitive: denied for role {role.value}")
     return Decision(True)
