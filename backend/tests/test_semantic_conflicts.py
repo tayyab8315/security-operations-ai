@@ -66,3 +66,23 @@ def test_count_star_many_to_one_not_fanout():
     sql="SELECT COUNT(*) FROM leave_requests l JOIN users u ON u.user_id=l.current_approver_user_id WHERE l.status='pending'"
     assert not errs(r,sql)
     assert errs(r,sql.replace("WHERE", "JOIN attendance_records a ON a.user_id=u.user_id WHERE"))
+
+
+def test_review_conflict_requires_reproved_contract_and_preserves_good_obligations():
+    from app.text_to_sql.requirements import validate_reviewed_repair
+    import pytest
+    catalog=load_catalog()
+    original=req("employee",[count("employee",1),count("active_guard",2)])
+    sql="SELECT employment_status,COUNT(user_id),COUNT(CASE WHEN role_id=3 THEN user_id END) FROM users WHERE status=1 GROUP BY employment_status"
+    revised=req("active_employee",[count("active_employee",1),count("active_guard",2)])
+    review=dict(accepted=True,requirements_conflict=True,correction_reason="Explicit employment filter applies to both subgroup counts.",
+                revised_requirements=revised.model_dump())
+    assert validate_reviewed_repair(review,original,sql,catalog)==revised
+    with pytest.raises(ValueError):
+        validate_reviewed_repair({"accepted":True},original,sql,catalog)
+    with pytest.raises(ValueError):
+        validate_reviewed_repair(review,original,sql.replace("role_id=3","role_id=2"),catalog)
+    dropped=revised.model_copy(update={"entity_counts":[revised.entity_counts[0]]})
+    with pytest.raises(ValueError):
+        validate_reviewed_repair({**review,"revised_requirements":dropped.model_dump()},original,sql,catalog)
+    assert validate_reviewed_repair(review,None,sql,catalog)==revised

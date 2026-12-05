@@ -174,7 +174,13 @@ export default function Benchmark() {
               {r.generated_sql && <><h3>Generated SQL</h3><pre>{r.generated_sql}</pre></>}
               {r.verification && <><h3>Verification and routing diagnostics</h3><pre>{JSON.stringify(r.verification, null, 2)}</pre></>}
               {r.dimensions && <><h3>Evaluation dimensions</h3><pre>{JSON.stringify(r.dimensions, null, 2)}</pre></>}
-              {r.candidate_diagnostics?.filter(d => d.stage !== "accepted").map((d, i) => <details key={i}><summary>Rejected candidate {d.attempt} — {d.stage}</summary><p>Not an accepted answer. May not have executed.</p><pre>{d.sql}</pre><pre>{d.codes.join(", ")}</pre></details>)}
+              {r.candidate_diagnostics?.map((d, i) => <details key={i}><summary>{d.stage === "accepted" ? "Accepted" : "Rejected"} candidate {d.attempt} — {d.stage}</summary>
+                {d.stage !== "accepted" && <p>Not an accepted answer. May not have executed.</p>}
+                <pre>{d.sql}</pre><pre>{d.codes.join(", ")}</pre>
+                {d.requirements && <><h4>Extracted requirements</h4><pre>{JSON.stringify(d.requirements, null, 2)}</pre></>}
+                {d.review_reason && <p><b>Review:</b> {d.review_reason}</p>}
+                {d.revised_requirements && <><h4>Independently reconciled requirements</h4><p>{d.correction_reason}</p><pre>{d.original_failure_codes?.join(", ")}</pre><pre>{JSON.stringify(d.revised_requirements, null, 2)}</pre></>}
+              </details>)}
               {r.query_details && <><h3>Query details</h3><pre>{JSON.stringify(r.query_details, null, 2)}</pre></>}
               <button disabled={running} onClick={() => void run([c], false)}>Run again</button>
             </>}

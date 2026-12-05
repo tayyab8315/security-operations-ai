@@ -51,6 +51,8 @@ class EntityCount(BaseModel):
 
     @model_validator(mode="after")
     def check_target(self):
+        if self.target == "row_filter" and self.component != "whole":
+            raise ValueError("Filter count has no output component")
         if (self.target == "output") != (self.output_index is not None):
             raise ValueError("Output index must match target")
         return self
@@ -252,9 +254,8 @@ def _unique_per_entity(scope, alias, catalog):
         return False
     if any(_side(j) in ("RIGHT","FULL") for j in scope.expression.args.get("joins") or []):
         return False
-    predicates = _where(scope)
-    for j in scope.expression.args.get("joins") or []:
-        predicates += _on(j)
+    where=_where(scope)
+    joins=scope.expression.args.get("joins") or []
     covered={alias}
     while True:
         before=len(covered)
@@ -269,7 +270,8 @@ def _unique_per_entity(scope, alias, catalog):
                 for group in info.foreign_key_groups or [[fk] for fk in info.foreign_keys]:
                     if (all(fk["referenced_table"]==t for fk in group)
                         and {fk["referenced_column"] for fk in group}==set(target.primary_key)
-                        and all(_equal_keys(predicates,a,fk["column"],b,fk["referenced_column"]) for fk in group)):
+                        and all(_equal_keys(where+[pred for j in joins if j.this.alias_or_name.lower() in (a,b) for pred in _on(j)],
+                                            a,fk["column"],b,fk["referenced_column"]) for fk in group)):
                         covered.add(b)
         if before==len(covered):
             return covered==set(sources)
@@ -647,3 +649,48 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
         return list(dict.fromkeys(errors))
     except Exception:
         return ["semantic_lineage_unresolved"]
+
+
+def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=None):
+    """Accept a replacement only with explicit independent approval and
+    fresh deterministic proof. Never weaken already-proven obligations.
+
+    A review is not authorization. Caller must already have checked SQL
+    safety, approved tables/columns, row scope, and immutable business rules.
+    Failed proof does not establish a SQL error or justify skipping proof.
+    """
+    if (review.get("accepted") is not True or review.get("requirements_conflict") is not True
+            or not isinstance(review.get("correction_reason"),str)
+            or not review["correction_reason"].strip()):
+        raise ValueError("Explicit independent contract correction required")
+    revised=Requirements.model_validate(review.get("revised_requirements"))
+    check_registered_requirements(revised)
+    if revised.simple_metric!=locked_metric:
+        raise ValueError("Confirmed metric cannot change in review")
+    if previous is not None:
+        if previous.outputs is not None and revised.outputs is None:
+            raise ValueError("Explicit output contract cannot be discarded")
+        # Preserve every individually proven obligation; an unrelated
+        # failed requirement is not permission to remove a good one.
+        neutral=Requirements(outputs=None,simple_metric=None,percentage_outputs=[],instructions=[])
+        for field in ("entity_counts","guard_counts","entity_existence","percentage_outputs"):
+            for item in getattr(previous,field):
+                single=neutral.model_copy(update={field:[item]})
+                if not semantic_requirement_errors(single,sql,catalog) and item not in getattr(revised,field):
+                    raise ValueError("Previously proven obligation removed")
+        for field in ("entity_population","guard_population"):
+            value=getattr(previous,field)
+            if value is not None:
+                single=neutral.model_copy(update={field:value})
+                if not semantic_requirement_errors(single,sql,catalog) and getattr(revised,field)!=value:
+                    raise ValueError("Previously proven population removed")
+        if previous.outputs is not None:
+            single=neutral.model_copy(update={"outputs":previous.outputs})
+            if not semantic_requirement_errors(single,sql,catalog) and len(revised.outputs)!=len(previous.outputs):
+                raise ValueError("Previously proven output shape changed")
+    if not (revised.outputs or revised.entity_counts or revised.entity_population or revised.entity_existence
+            or revised.guard_counts or revised.guard_population or revised.percentage_outputs or revised.instructions):
+        raise ValueError("Empty replacement contract")
+    if semantic_requirement_errors(revised,sql,catalog):
+        raise ValueError("Replacement requirements still unproved")
+    return revised

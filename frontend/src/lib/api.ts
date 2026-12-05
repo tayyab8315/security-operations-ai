@@ -80,7 +80,7 @@ export interface BenchmarkResult {
   verification?: Record<string, unknown>
   query_details?: Record<string, unknown>
   conversation_id?: number
-  candidate_diagnostics?: Array<{ attempt: number; sql: string; stage: string; codes: string[] }>
+  candidate_diagnostics?: Array<{ attempt: number; sql: string; stage: string; codes: string[]; requirements?: unknown; revised_requirements?: unknown; correction_reason?: string; review_reason?: string; original_failure_codes?: string[] }>
   dimensions?: { execution: string; projection: string; result: string; semantic: string; empty_match?: boolean }
 }
 
