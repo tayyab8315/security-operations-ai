@@ -177,9 +177,9 @@ export default function Benchmark() {
               {r.candidate_diagnostics?.map((d, i) => <details key={i}><summary>{d.stage === "accepted" ? "Accepted" : "Rejected"} candidate {d.attempt} — {d.stage}</summary>
                 {d.stage !== "accepted" && <p>Not an accepted answer. May not have executed.</p>}
                 <pre>{d.sql}</pre><pre>{d.codes.join(", ")}</pre>
-                {d.requirements && <><h4>Extracted requirements</h4><pre>{JSON.stringify(d.requirements, null, 2)}</pre></>}
+                {Boolean(d.requirements) && <><h4>Extracted requirements</h4><pre>{JSON.stringify(d.requirements, null, 2)}</pre></>}
                 {d.review_reason && <p><b>Review:</b> {d.review_reason}</p>}
-                {d.revised_requirements && <><h4>Independently reconciled requirements</h4><p>{d.correction_reason}</p><pre>{d.original_failure_codes?.join(", ")}</pre><pre>{JSON.stringify(d.revised_requirements, null, 2)}</pre></>}
+                {Boolean(d.revised_requirements) && <><h4>Independently reconciled requirements</h4><p>{d.correction_reason}</p><pre>{d.original_failure_codes?.join(", ")}</pre><pre>{JSON.stringify(d.revised_requirements, null, 2)}</pre></>}
               </details>)}
               {r.query_details && <><h3>Query details</h3><pre>{JSON.stringify(r.query_details, null, 2)}</pre></>}
               <button disabled={running} onClick={() => void run([c], false)}>Run again</button>
