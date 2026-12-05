@@ -1,7 +1,7 @@
 """Versioned company profiles; one approved profile per process.
 
-Only the migrated security runtime can activate in this increment. Drafts
-for other companies are not authorization, and are never activated by a model.
+The legacy security runtime and explicitly prepared admin-only pilot profiles
+are supported. Unreviewed drafts are never runtime authorization.
 """
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class CompanyProfile(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_]{1,63}$")
     version: int = Field(ge=1)
     state: Literal["draft", "approved"]
-    runtime: Literal["security_v1", "generic_pending"]
+    runtime: Literal["security_v1", "generic_pending", "generic_pilot"]
     name: str = Field(min_length=1, max_length=200)
     industry: str = Field(min_length=1, max_length=200)
     assistant_title: str = Field(min_length=1, max_length=200)
@@ -60,11 +60,21 @@ class CompanyProfile(BaseModel):
     row_policies: dict[str, dict[Identifier, Identifier]] = Field(default_factory=dict)
     column_grants: dict[str, dict[Identifier, list[Identifier]]] | None = None
     prompt_rules: PromptRules
+    pilot_binding: dict | None = None
 
     @model_validator(mode="after")
     def required_fields(self):
         if not self.capabilities.get("english"):
             raise ValueError("English capability fallback is required")
+        if self.runtime == "generic_pilot":
+            if self.id == "security_company" or self.state != "approved" or not self.pilot_binding:
+                raise ValueError("Invalid pilot profile")
+            if self.column_grants is None or not self.column_grants.get("admin") or not self.benchmark_path:
+                raise ValueError("Pilot requires explicit grants and reviewed benchmark")
+            if self.row_scope is not None or self.row_policies.get("admin") or self.legacy_person_entities:
+                raise ValueError("Unsupported pilot administrator or legacy identity policy")
+        elif self.pilot_binding is not None:
+            raise ValueError("Pilot binding cannot appear on non-pilot profile")
         if self.state == "approved" and not self.catalog_path:
             raise ValueError("Approved profile needs a catalog")
         for rule in self.definitions:
@@ -118,13 +128,19 @@ def read_profile(path: Path) -> CompanyProfile:
 
 
 def validate_runtime(profile: CompanyProfile):
+    if profile.runtime == "generic_pilot":
+        if not get_settings().company_pilot_enabled:
+            raise ValueError("Pilot mode is not explicitly enabled")
+        from app.company.pilot_binding import check_pilot_configuration
+        check_pilot_configuration(get_settings(), profile)
+        return
     if profile.state != "approved" or profile.runtime != "security_v1" or profile.id != "security_company":
         raise ValueError("Company profile is not approved for the implemented security_v1 runtime")
     baseline = read_profile(BUNDLED)
     fields = ("definitions", "metrics", "status_vocabularies", "synthetic_status_columns",
               "term_table_synonyms", "role_table_groups", "row_scope", "prompt_rules",
               "catalog_path", "examples_path", "benchmark_path", "business_domains", "industry",
-              "entity_rules", "legacy_person_entities", "metric_entities", "row_policies", "column_grants")
+              "entity_rules", "legacy_person_entities", "metric_entities", "row_policies", "column_grants", "pilot_binding")
     if any(getattr(profile, field) != getattr(baseline, field) for field in fields):
         raise ValueError("Profile policy differs from the reviewed security runtime; generic activation is pending")
 

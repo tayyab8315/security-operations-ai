@@ -8,7 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from decimal import Decimal, InvalidOperation
 from functools import lru_cache
-import json
+from app.evaluation.manifest import read_manifest
 from app.company.registry import get_company_profile, resolve_path
 
 from app.database.models import Role
@@ -21,9 +21,8 @@ def cases():
     path = get_company_profile().benchmark_path
     if path is None:
         raise RuntimeError("No reviewed benchmark configured for this company")
-    entries = json.loads(resolve_path(path).read_text(encoding="utf-8"))
-    if len(entries) != 100 or len({case["id"] for case in entries}) != 100:
-        raise RuntimeError("Invalid benchmark manifest")
+    profile = get_company_profile()
+    entries = read_manifest(resolve_path(path), expected_count=100 if profile.runtime == "security_v1" else None)
     return {case["id"]: case for case in entries}
 
 

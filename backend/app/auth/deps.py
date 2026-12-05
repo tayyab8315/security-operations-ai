@@ -8,6 +8,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
 from app.auth.security import decode_access_token
+from app.company.registry import get_company_profile
 from app.core.errors import AuthError, PermissionDeniedError
 from app.database.models import Role, UserApp
 from app.database.session import get_db
@@ -34,6 +35,8 @@ def get_current_user(
     user = db.query(UserApp).filter(UserApp.email == email).one_or_none()
     if user is None or not user.is_active:
         raise AuthError("User not found or inactive")
+    if get_company_profile().runtime == "generic_pilot" and user.role != Role.admin:
+        raise PermissionDeniedError("Company pilot is restricted to administrators")
     return CurrentUser(
         id=user.id, email=user.email, role=user.role,
         business_user_id=user.business_user_id,

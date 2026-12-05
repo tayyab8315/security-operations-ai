@@ -100,7 +100,7 @@ export default function Benchmark() {
     const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }))
     const a = document.createElement('a')
     a.href = url
-    a.download = 'security-assistant-benchmark.json'
+    a.download = 'company-assistant-benchmark.json'
     a.click()
     URL.revokeObjectURL(url)
   }
@@ -108,24 +108,24 @@ export default function Benchmark() {
   return (
     <div className="page benchmark-page">
       <h1>AI accuracy benchmark</h1>
-      <p className="muted">100 held-out database challenges through the real chat workflow. Each question starts a fresh conversation. Reference SQL is executed independently and never given to the model.</p>
+      <p className="muted">{cases.length || "Reviewed"} database challenges through the real chat workflow. Each question starts a fresh conversation. Reference SQL is executed independently and never given to the model.</p>
       <div className="card">
         <div className="row-flex">
-          <button className="primary" disabled={running || !cases.length} onClick={() => void run(cases, true)}>Run all 100</button>
+          <button className="primary" disabled={running || !cases.length} onClick={() => void run(cases, true)}>Run all {cases.length}</button>
           <button disabled={running || !remaining.length || !all.length} onClick={() => void run(remaining, false)}>Continue remaining</button>
           <button disabled={running || !retry.length} onClick={() => void run(retry, false)}>Retry non-passing</button>
           <button disabled={!running} onClick={() => { stop.current = true }}>Stop after current</button>
           <button disabled={!all.length} onClick={exportReport}>Export JSON</button>
         </div>
         <p className="small muted">Uses real LLM quota. Keep this tab open; leaving the page stops further cases and clears the in-memory report. Each case is read-only on the business database, but creates a regular chat history entry.</p>
-        <progress value={all.length} max={cases.length || 100} style={{ width: '100%' }} />
-        <div className="small" role="status">{all.length}/{cases.length || 100} completed {current && ' · Running ' + current}</div>
+        <progress value={all.length} max={cases.length || 1} style={{ width: '100%' }} />
+        <div className="small" role="status">{all.length}/{cases.length || 1} completed {current && ' · Running ' + current}</div>
         {error && <p className="error-box">{error}</p>}
         <div className="benchmark-stats">
           {[['Latest accuracy', accuracy], ['First-attempt accuracy', firstAccuracy], ['Passed', passed], ['Failed', failed], ['Unscored', excluded],
-            ['Passes / full suite', passed + '/' + (cases.length || 100)],
+            ['Passes / full suite', passed + '/' + (cases.length || 1)],
             ['Transport failures', transportFailures], ['Symbolic SQL', symbolic + '/' + generated.length],
-            ['Coverage', passed + failed + '/' + (cases.length || 100)], ['Recorded LLM calls', calls],
+            ['Coverage', passed + failed + '/' + (cases.length || 1)], ['Recorded LLM calls', calls],
             ['Total case time', (totalMs / 1000).toFixed(1) + 's']].map(([label, value]) => (
               <div key={label}><span className="muted small">{label}</span><strong>{value}</strong></div>
           ))}

@@ -96,9 +96,9 @@ T = {
         "urdu": "کمپنی دستاویزات میں اس سوال کا کافی ثبوت نہیں ملا۔ براہ کرم سوال دوبارہ لکھیں یا کسی خاص پالیسی کے بارے میں پوچھیں۔",
     },
     "clarification": {
-        "english": "Could you clarify what you would like to know? I can answer questions about company data (guards, sites, attendance, leave) or about company policy documents.",
-        "roman_urdu": "Zara wazahat kar dein ke aap kya janna chahte hain? Main company data (guards, sites, attendance, leave) ya company policy documents ke baray mein jawab de sakta hun.",
-        "urdu": "براہ کرم وضاحت کریں کہ آپ کیا جاننا چاہتے ہیں؟ میں کمپنی ڈیٹا (گارڈز، سائٹس، حاضری، چھٹی) یا کمپنی پالیسی دستاویزات کے بارے میں جواب دے سکتا ہوں۔",
+        "english": "Could you clarify what you would like to know? I can answer questions about company records or about company policy documents.",
+        "roman_urdu": "Zara wazahat kar dein ke aap kya janna chahte hain? Main company records ya company policy documents ke baray mein jawab de sakta hun.",
+        "urdu": "براہ کرم وضاحت کریں کہ آپ کیا جاننا چاہتے ہیں؟ میں کمپنی ریکارڈز یا کمپنی پالیسی دستاویزات کے بارے میں جواب دے سکتا ہوں۔",
     },
     "denial": {
         "english": "I cannot provide passwords, tokens, passport numbers or other credentials/secrets. That information is blocked for every role, including administrators.",

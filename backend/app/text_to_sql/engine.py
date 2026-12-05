@@ -55,7 +55,7 @@ MAX_CORRECTIONS = 2
 # Tables whose rows belong to an individual employee: a guard may only
 # ever see their own rows in these (enforced on the validated AST).
 # Compatibility runtime still enforces the existing guard/user_id scope.
-OWN_ROW_TABLES = set(get_company_profile().row_scope.tables)
+OWN_ROW_TABLES = set(scope_columns(get_company_profile(), Role.guard))
 
 
 @dataclass
@@ -319,7 +319,7 @@ class TextToSQLEngine:
             outcome.status = "clarification"
             outcome.error = "Could not validate the requested data intent."
             return outcome
-        if self.settings.sql_schema_drift_check:
+        if self.settings.sql_schema_drift_check or get_company_profile().runtime == "generic_pilot":
             from app.schema_catalog.drift import ensure_current
             try:
                 if ensure_current(self.catalog):

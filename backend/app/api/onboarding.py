@@ -28,11 +28,12 @@ _admin=Depends(require_role(Role.admin))
 @router.get("/context")
 def context(user:CurrentUser=Depends(get_current_user)):
     return {**get_company_profile().public_context(),"assistant_title":get_company_profile().assistant_title,
-            "onboarding_enabled":bool(get_settings().company_onboarding_ui_enabled and user.role==Role.admin)}
+            "runtime":get_company_profile().runtime,
+            "onboarding_enabled":bool(get_company_profile().runtime == "security_v1" and get_settings().company_onboarding_ui_enabled and user.role==Role.admin)}
 
 
 def enabled():
-    if not get_settings().company_onboarding_ui_enabled:
+    if get_company_profile().runtime != "security_v1" or not get_settings().company_onboarding_ui_enabled:
         raise HTTPException(403,"Candidate review UI is disabled by deployment configuration.")
 
 
