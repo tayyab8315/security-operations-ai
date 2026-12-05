@@ -92,3 +92,30 @@ def test_missing_relation_cannot_be_proven_by_nullable_join():
     bad = "SELECT COUNT(DISTINCT m.machine_id) FROM machines m LEFT JOIN machine_events e ON e.machine_ref=m.machine_id"
     assert semantic_requirement_errors(r,bad,catalog,entity_rules=rules)
     assert not semantic_requirement_errors(r,bad.replace("LEFT JOIN","JOIN"),catalog,entity_rules=rules)
+
+
+def test_generic_scalar_metric_and_exact_predicates():
+    from app.text_to_sql.symbolic import compile_confirmed_metric
+    from app.text_to_sql.correctness import semantic_count_errors
+    catalog,rules,view = fixture()
+    mapping = {"running_count":"running_machine"}
+    sql = compile_confirmed_metric("running_count",catalog,view,entity_rules=rules,metric_entities=mapping).sql
+    def errors(candidate):
+        return semantic_count_errors("running_count",candidate,entity_rules=rules,metric_entities=mapping)
+    assert not errors(sql)
+    assert errors(sql.replace(" WHERE u.state = 'RUNNING'",""))
+    assert errors(sql + " AND u.name = 'A'")
+    assert errors(sql.replace("'RUNNING'","'STOPPED'"))
+
+
+def test_generic_related_scalar_count():
+    from app.text_to_sql.symbolic import compile_confirmed_metric
+    from app.text_to_sql.correctness import semantic_count_errors
+    catalog,rules,view = fixture()
+    rules = {"event_machine":EntityRule(description="Machine with event",table="machines",key="machine_id",
+             related={"table":"machine_events","foreign_key":"machine_ref"})}
+    mapping = {"event_machine_count":"event_machine"}
+    sql = compile_confirmed_metric("event_machine_count",catalog,view,entity_rules=rules,metric_entities=mapping).sql
+    assert not semantic_count_errors("event_machine_count",sql,entity_rules=rules,metric_entities=mapping)
+    assert semantic_count_errors("event_machine_count",sql.replace(" JOIN "," LEFT JOIN "),entity_rules=rules,metric_entities=mapping)
+    assert semantic_count_errors("event_machine_count",sql.replace("sa.machine_ref","sa.event_id"),entity_rules=rules,metric_entities=mapping)

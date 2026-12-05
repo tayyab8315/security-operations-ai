@@ -12,12 +12,12 @@ import json
 from decimal import Decimal, InvalidOperation
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator, field_validator
 from sqlglot import exp, parse_one
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
-from app.semantic_layer.metrics import METRICS, MetricId
+from app.semantic_layer.metrics import METRICS, MetricId, confirmed_metric
 from app.company.entity_rules import check_rule_catalog, get_entity_rules, legacy_entity, rule_payload, foreign_keys_to
 from app.text_to_sql.correctness import conjuncts
 
@@ -67,6 +67,11 @@ class Requirements(BaseModel):
     guard_population: Literal["any", "employed", "former"] | None = None
     percentage_outputs: list[int] = Field(max_length=24)
     instructions: list[str] = Field(max_length=40)
+
+    @field_validator("simple_metric", mode="before")
+    @classmethod
+    def registered_metric_only(cls, value):
+        return confirmed_metric(value)
 
     @model_validator(mode="after")
     def check_indices(self):

@@ -8,6 +8,8 @@ import re
 from sqlglot import exp, parse_one
 from sqlglot.optimizer.scope import traverse_scope
 from app.semantic_layer.metrics import METRICS
+from app.company.registry import get_company_profile
+from app.company.entity_rules import get_entity_rules
 
 
 def conjuncts(node):
@@ -97,14 +99,88 @@ def confirmed_count_errors(question, sql):
     return _validate_simple_count(required, sql)
 
 
-def semantic_count_errors(metric, sql):
-    """Confirmed scalar metrics are selected semantically, not by exact wording."""
-    rule = METRICS.get(metric)
-    if not rule:
+def semantic_count_errors(metric, sql, *, entity_rules=None, metric_entities=None):
+    """Exact unrestricted scalar count checks from approved entity metadata."""
+    if metric is None:
         return []
-    if metric == "deployed_guard_count":
-        return _validate_deployed_count(sql)
-    return _validate_simple_count(rule["filters"], sql)
+    rules = get_entity_rules() if entity_rules is None else entity_rules
+    mapping = get_company_profile().metric_entities if metric_entities is None else metric_entities
+    if metric not in mapping or mapping[metric] not in rules:
+        return ["unregistered confirmed count metric"]
+    return _validate_entity_count(rules[mapping[metric]], sql)
+
+
+def _validate_entity_count(rule, sql):
+    """Independent accepted AST shape; no SQL text equality or example matching."""
+    try:
+        tree = parse_one(sql, read="mysql")
+        if not isinstance(tree, exp.Select) or len(list(tree.find_all(exp.Select))) != 1:
+            return ["confirmed metric requires a direct SELECT"]
+        if len(tree.expressions) != 1 or any(tree.args.get(k) is not None
+            for k in ("group", "having", "limit", "offset", "qualify", "with", "with_")):
+            return ["confirmed metric requires one unrestricted scalar projection"]
+        physical = {t.alias_or_name.lower(): t.name.lower() for t in tree.find_all(exp.Table)}
+        expected = [rule.table] + ([rule.related.table] if rule.related else [])
+        if sorted(physical.values()) != sorted(expected):
+            return ["confirmed metric uses unexpected tables"]
+        joins = tree.args.get("joins") or []
+        if len(joins) != int(rule.related is not None) or any(
+            str(j.args.get("side") or "").upper() in ("LEFT", "RIGHT", "FULL") or
+            str(j.args.get("kind") or "").upper() in ("CROSS", "SEMI", "ANTI")
+            for j in joins):
+            return ["confirmed metric uses unexpected joins"]
+        root_alias = next(a for a,t in physical.items() if t == rule.table)
+        projection = tree.expressions[0]
+        if isinstance(projection, exp.Alias):
+            projection = projection.this
+        if not isinstance(projection, exp.Count):
+            return ["confirmed metric requires COUNT"]
+        operand = projection.this
+        if not rule.related and not isinstance(operand, exp.Star):
+            return ["confirmed metric requires COUNT(*)"]
+        if rule.related:
+            if not isinstance(operand, exp.Distinct) or len(operand.expressions) != 1:
+                return ["confirmed related metric requires distinct entity key"]
+            key = operand.expressions[0]
+            if not isinstance(key, exp.Column) or key.table.lower() != root_alias or key.name.lower() != rule.key:
+                return ["confirmed related metric requires the eligible entity key"]
+        required = {(root_alias,c,isinstance(v,str),str(v)) for c,v in rule.filters.items()}
+        relation = None
+        if rule.related:
+            child_alias = next(a for a,t in physical.items() if t == rule.related.table)
+            required |= {(child_alias,c,isinstance(v,str),str(v)) for c,v in rule.related.filters.items()}
+            relation = {(root_alias,rule.key),(child_alias,rule.related.foreign_key)}
+        found = set()
+        relationship_found = False
+        where = tree.args.get("where")
+        predicates = conjuncts(where.this) if where else []
+        for join in joins:
+            on = join.args.get("on")
+            if on is None or join.args.get("using"):
+                return ["confirmed metric requires an explicit key relationship"]
+            predicates.extend(conjuncts(on))
+        for predicate in predicates:
+            if not isinstance(predicate, exp.EQ):
+                return ["confirmed metric has an unexpected predicate"]
+            a,b = predicate.this,predicate.expression
+            if isinstance(a,exp.Column) and isinstance(b,exp.Column):
+                if relation is None or {(a.table.lower(),a.name.lower()),(b.table.lower(),b.name.lower())} != relation:
+                    return ["confirmed metric has an unexpected relationship"]
+                relationship_found = True
+                continue
+            col,lit = (a,b) if isinstance(a,exp.Column) else (b,a)
+            if not isinstance(col,exp.Column) or not isinstance(lit,exp.Literal):
+                return ["confirmed metric has an unexpected filter"]
+            alias = col.table.lower() or (root_alias if not rule.related else "")
+            key = (alias,col.name.lower(),bool(lit.is_string),lit.name)
+            if key not in required:
+                return ["confirmed metric has an unexpected filter"]
+            found.add(key)
+        if found != required or (relation is not None and not relationship_found):
+            return ["confirmed metric is missing required filters or relationship"]
+        return []
+    except (ValueError, TypeError, KeyError, AttributeError, StopIteration):
+        return ["confirmed metric shape unresolved"]
 
 
 def _validate_simple_count(required, sql):
@@ -212,52 +288,6 @@ def synthetic_status_errors(sql, synthetic_columns):
                 if col.name.lower() == "status" and (not col.table or col.table.lower() in candidates):
                     return ["Synthetic placeholder status has no confirmed business meaning"]
     return []
-
-
-def _validate_deployed_count(sql):
-    """Conservative accepted shape for unrestricted deployed guard count."""
-    tree = parse_one(sql, read="mysql")
-    if not isinstance(tree, exp.Select) or len(list(tree.find_all(exp.Select))) != 1:
-        return ["Confirmed deployed count requires one direct SELECT with a distinct eligible guard key"]
-    physical = {t.alias_or_name.lower(): t.name.lower() for t in tree.find_all(exp.Table)}
-    if sorted(physical.values()) != ["shift_assignments", "users"] or len(tree.expressions) != 1:
-        return ["Confirmed deployed count requires only users and shift_assignments"]
-    if any(tree.args.get(k) is not None for k in ("group", "having", "limit", "offset")):
-        return ["Confirmed deployed count cannot contain grouping or limits"]
-    joins = tree.args.get("joins") or []
-    if len(joins) != 1 or str(joins[0].args.get("side") or "").upper() in ("LEFT", "RIGHT", "FULL"):
-        return ["Confirmed deployed count requires an inner eligibility join"]
-    projection = tree.expressions[0]
-    if isinstance(projection, exp.Alias):
-        projection = projection.this
-    user_alias = next(a for a, name in physical.items() if name == "users")
-    if not isinstance(projection, exp.Count) or not isinstance(projection.this, exp.Distinct):
-        return ["Confirmed deployed count requires COUNT(DISTINCT users.user_id)"]
-    cols = projection.this.expressions
-    if len(cols) != 1 or not isinstance(cols[0], exp.Column) or cols[0].table.lower() != user_alias or cols[0].name.lower() != "user_id":
-        return ["Count the eligible users.user_id"]
-    required = {("users", "role_id", "3"), ("users", "status", "1"),
-                ("shift_assignments", "status", "deployed")}
-    found = set()
-    relationship = False
-    where = tree.args.get("where")
-    for predicate in (conjuncts(where.this) if where else []) + conjuncts(joins[0].args.get("on")):
-        if not isinstance(predicate, exp.EQ):
-            return ["Unexpected predicate in unrestricted deployed count"]
-        a, b = predicate.this, predicate.expression
-        if isinstance(a, exp.Column) and isinstance(b, exp.Column):
-            if {physical.get(a.table.lower()), physical.get(b.table.lower())} == {"users", "shift_assignments"} and a.name.lower() == b.name.lower() == "user_id":
-                relationship = True
-                continue
-            return ["Unexpected relationship filter in deployed count"]
-        col, lit = (a, b) if isinstance(a, exp.Column) else (b, a)
-        if not isinstance(col, exp.Column) or not isinstance(lit, exp.Literal):
-            return ["Unexpected deployed count filter"]
-        key = (physical.get(col.table.lower()), col.name.lower(), lit.name)
-        if key not in required:
-            return ["Unexpected deployed count filter"]
-        found.add(key)
-    return [] if found == required and relationship else ["Missing confirmed deployed guard eligibility filters or relationship"]
 
 
 def aggregate_lineage_errors(tree, catalog):

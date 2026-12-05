@@ -16,7 +16,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
 from app.semantic_layer.definitions import SYNTHETIC_STATUS_COLUMNS, STATUS_VOCABULARIES
-from app.semantic_layer.metrics import METRICS
+from app.company.registry import get_company_profile
 from app.company.entity_rules import get_entity_rules, legacy_entity, check_rule_catalog
 from app.text_to_sql.plan import PlanAndSQL, QueryPlan
 
@@ -297,27 +297,34 @@ def compile_contract(contract, catalog, view, *, entity_rules=None):
     return Compiler(catalog, view, entity_rules=entity_rules).compile(QueryContract.model_validate(contract))
 
 
-def compile_confirmed_metric(metric, catalog, view):
-    """Use confirmed business rules, not exact user-question templates."""
-    definition = METRICS[metric]
-    compiler = Compiler(catalog, view)
-    for table in definition["required_tables"]:
-        compiler.table(table)
-    conditions = []
-    for col, value in definition["filters"].items():
-        conditions.append(compiler.column(["users"], ["u"], Column(name=col)) + " = " + literal(value))
-    projection = "COUNT(*)"
-    source = "users u"
-    if definition.get("assignment_filters"):
-        names, aliases = ["users", "shift_assignments"], ["u", "sa"]
-        on = compiler.relationship(names, aliases, 1, Step(table="shift_assignments", foreign_key_side="next", foreign_key_columns=["user_id"]))
-        source += " JOIN shift_assignments sa ON " + on
-        for col, value in definition["assignment_filters"].items():
-            conditions.append(compiler.column(names, aliases, Column(step=1, name=col)) + " = " + literal(value))
-        projection = "COUNT(DISTINCT u.user_id)"
+def compile_confirmed_metric(metric, catalog, view, *, entity_rules=None, metric_entities=None):
+    """Compile an unrestricted scalar count of a registered entity."""
+    rules = get_entity_rules() if entity_rules is None else entity_rules
+    mapping = get_company_profile().metric_entities if metric_entities is None else metric_entities
+    if metric not in mapping or mapping[metric] not in rules:
+        raise UnsupportedContract("Unregistered count metric")
+    rule = rules[mapping[metric]]
+    check_rule_catalog(rule, catalog)
+    compiler = Compiler(catalog, view, entity_rules=rules)
+    root = compiler.table(rule.table)
+    names, aliases = [root], ["u"]
+    conditions = [compiler.column(names, aliases, Column(name=col)) + " = " + literal(value)
+                  for col, value in rule.filters.items()]
+    projection, source = "COUNT(*)", root + " u"
+    if rule.related:
+        child = compiler.table(rule.related.table)
+        names, aliases = [root, child], ["u", "sa"]
+        on = compiler.relationship(names, aliases, 1, Step(table=child, foreign_key_side="next",
+                                   foreign_key_columns=[rule.related.foreign_key]))
+        source += " JOIN " + child + " sa ON " + on
+        conditions.extend(compiler.column(names, aliases, Column(step=1, name=col)) + " = " + literal(value)
+                          for col, value in rule.related.filters.items())
+        projection = "COUNT(DISTINCT " + compiler.column(names, aliases, Column(name=rule.key)) + ")"
     alias = identifier(metric)
-    return PlanAndSQL(plan=QueryPlan(intent="count", tables=sorted(compiler.tables), expected_columns=[alias]),
-                      sql=f"SELECT {projection} AS {alias} FROM {source} WHERE " + " AND ".join(conditions))
+    sql = f"SELECT {projection} AS {alias} FROM {source}"
+    if conditions:
+        sql += " WHERE " + " AND ".join(conditions)
+    return PlanAndSQL(plan=QueryPlan(intent="count", tables=sorted(compiler.tables), expected_columns=[alias]), sql=sql)
 
 
 CONTRACT_INSTRUCTIONS = (

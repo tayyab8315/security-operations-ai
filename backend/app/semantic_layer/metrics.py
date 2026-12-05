@@ -1,8 +1,7 @@
 """Machine-readable confirmed business metrics, independent of question wording."""
-from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-MetricId = Literal["active_guard_count", "active_employee_count", "deployed_guard_count"]
+MetricId = str  # Registered IDs are checked against active company metadata.
 
 from app.company.registry import get_company_profile
 

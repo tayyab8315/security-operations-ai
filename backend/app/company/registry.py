@@ -72,8 +72,17 @@ class CompanyProfile(BaseModel):
                 raise ValueError("Invalid business definition provenance")
         if not set(self.legacy_person_entities.values()).issubset(self.entity_rules):
             raise ValueError("Unknown compatibility entity")
-        if not set(self.metric_entities).issubset(self.metrics) or not set(self.metric_entities.values()).issubset(self.entity_rules):
-            raise ValueError("Unknown metric/entity mapping")
+        if set(self.metric_entities) != set(self.metrics) or not set(self.metric_entities.values()).issubset(self.entity_rules):
+            raise ValueError("Unknown or incomplete metric/entity mapping")
+        for metric, entity in self.metric_entities.items():
+            rule = self.entity_rules[entity]
+            expected = {rule.table} | ({rule.related.table} if rule.related else set())
+            if set(self.metrics[metric].get("required_tables", [])) != expected:
+                raise ValueError("Metric tables differ from entity metadata")
+            if self.metrics[metric].get("root") != rule.table or self.metrics[metric].get("filters", {}) != rule.filters:
+                raise ValueError("Metric filters differ from entity metadata")
+            if self.metrics[metric].get("assignment_filters", {}) != (rule.related.filters if rule.related else {}):
+                raise ValueError("Metric related filters differ from entity metadata")
         return self
 
     def public_context(self):

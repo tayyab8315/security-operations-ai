@@ -606,7 +606,7 @@ class TextToSQLEngine:
             if obligation_errors:
                 failure_codes = obligation_errors
                 correction = ("Independent semantic requirements not proven: " + "; ".join(obligation_errors)
-                              + ". Repair the actual affected output or row filter; use eligible users keys, "
+                              + ". Repair the actual affected output or row filter; use eligible entity keys, "
                                 "approved entity predicates within each relevant count, "
                                 "and multiply percentage ratios by 100. Never add output fields.")
                 pending = []  # do not retry stale candidates without feedback
@@ -646,14 +646,14 @@ class TextToSQLEngine:
                          "required entities, business filters, outer joins, anti-joins. Compare original question to normalized question; "
                          "reject meaning changes, missing or extra filters and unnecessary joins, even if SQL is valid. "
                          "Reject unconfirmed business meanings used as facts unless the user explicitly defines the requested condition. "
-                         "Use prior questions only for genuine references. Active is not deployed. "
+                          "Use prior questions only for genuine references. Apply the approved business definitions exactly. "
                          "Explicitly check output projections: every requested field in requested order, no extra fields. "
-                         "Check all requested filters in the scope where they actually affect results, including guard role and employment "
-                         "eligibility in each existence test or aggregate. Compare requested root population and zero/NULL defaults. "
+                          "Check all required entity predicates in the scope where they actually affect results, "
+                         "including each existence test and aggregate. Compare requested root population and zero/NULL defaults. "
                          "Audit each independent requirement against actual SQL; the list is advisory, original question wins. "
                          "A percentage is 100 times the fraction; distinguish output fields from calculation instructions. "
-                         "For a guard count, inspect the particular counted expression and mandatory filters in its own scope, "
-                         "including nested CTEs and correlated queries. A role filter elsewhere does not establish eligibility. "
+                          "For an entity count, inspect the counted expression and mandatory filters in its own scope, "
+                         "including nested CTEs and correlated queries. An unrelated filter does not establish eligibility. "
                          "Check date scope, aggregation grain and fan-out. For outer joins, verify aggregate column lineage: "
                          "count the eligible joined entity, not the nullable-side foreign key before eligibility filters. "
                          "Reject filters or groupings based on synthetic placeholder status values. Reject uncertainty. "
