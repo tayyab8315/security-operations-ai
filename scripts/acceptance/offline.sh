@@ -17,4 +17,5 @@ PYTHONPATH=backend python -m pytest -q \
  backend/tests/test_pilot_runtime.py backend/tests/test_benchmark.py \
  backend/tests/test_sql_validator.py backend/tests/test_sql_correctness.py \
  backend/tests/test_structured_recovery.py backend/tests/test_release_gate.py \
- backend/tests/test_semantic_scope_regressions.py
+ backend/tests/test_semantic_scope_regressions.py \
+ backend/tests/test_semantic_conflicts.py

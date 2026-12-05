@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "security_company",
-  "version": 3,
+  "version": 4,
   "state": "approved",
   "runtime": "security_v1",
   "name": "Security Company",
@@ -704,6 +704,84 @@
       "description": "A historical shift assignment record, not a distinct person or shift.",
       "table": "shift_assignments",
       "key": "shift_assignment_id"
+    },
+    "attendance_record": {
+      "description": "An attendance record, not an employee or distinct work date.",
+      "table": "attendance_records",
+      "key": "attendance_record_id",
+      "filters": {}
+    },
+    "approved_attendance": {
+      "description": "An attendance record whose explicitly recorded status is approved.",
+      "table": "attendance_records",
+      "key": "attendance_record_id",
+      "filters": {
+        "status": "approved"
+      }
+    },
+    "leave_request": {
+      "description": "An individual leave request.",
+      "table": "leave_requests",
+      "key": "leave_request_id",
+      "filters": {}
+    },
+    "pending_leave_request": {
+      "description": "A leave request with recorded pending status.",
+      "table": "leave_requests",
+      "key": "leave_request_id",
+      "filters": {
+        "status": "pending"
+      }
+    },
+    "approved_leave_request": {
+      "description": "A leave request with recorded approved status.",
+      "table": "leave_requests",
+      "key": "leave_request_id",
+      "filters": {
+        "status": "approved"
+      }
+    },
+    "leave_balance": {
+      "description": "An individual leave balance row; year and leave type are separate constraints.",
+      "table": "leave_balances",
+      "key": "leave_balance_id",
+      "filters": {}
+    },
+    "contract": {
+      "description": "An individual contract record, irrespective of validity dates.",
+      "table": "people_contracts",
+      "key": "people_contract_id",
+      "filters": {}
+    },
+    "signed_contract": {
+      "description": "Contract record with recorded signed status, without inferring validity dates.",
+      "table": "people_contracts",
+      "key": "people_contract_id",
+      "filters": {
+        "status": "signed"
+      }
+    },
+    "draft_contract": {
+      "description": "Contract record with recorded draft status.",
+      "table": "people_contracts",
+      "key": "people_contract_id",
+      "filters": {
+        "status": "draft"
+      }
+    },
+    "deployed_assignment": {
+      "description": "Assignment record with deployed status, not a distinct deployed guard.",
+      "table": "shift_assignments",
+      "key": "shift_assignment_id",
+      "filters": {
+        "status": "deployed"
+      }
+    },
+    "role": {
+      "description": "A role record, including roles without users.",
+      "table": "roles",
+      "key": "role_id",
+      "filters": {}
     }
   },
   "legacy_person_entities": {

@@ -44,6 +44,7 @@ class GuardCount(BaseModel):
 class EntityCount(BaseModel):
     model_config = ConfigDict(extra="forbid")
     entity_id: str = Field(min_length=1, max_length=64)
+    component: Literal["whole", "numerator", "denominator"] = "whole"
     target: Literal["output", "row_filter"]
     output_index: int | None = Field(ge=0, le=99)
     distinct: StrictBool
@@ -103,6 +104,10 @@ SYSTEM = (
     "not another output: counting every input record when summing a measure is not a request for a separate count column. "
     "entity_counts: each count of an approved business entity, including counts in formulas or row filters. "
     "Choose the entity_id from approved_entities whose definition matches the original request; never invent an ID. "
+    "Inherit explicit population restrictions into its counts: when counting a subgroup inside a filtered population, choose the eligible intersection if registered. "
+    "An unrestricted entity forbids an employment restriction only when the request is genuinely unrestricted; do not select it for a restricted population. "
+    "Use component=numerator or denominator for counts in a percentage or ratio; use whole for ordinary counts. "
+    "Distinct dates or other attribute values are not counts of the owning entity: leave them in instructions. "
     "Counting events or assignments belonging to an entity is not counting that entity. "
     "A list of entities is NOT a count. A count of sites or shifts associated with a person is NOT a person count. "
     "Do not add a row_filter count for simple eligibility predicates, EXISTS, or NOT EXISTS. "
@@ -115,6 +120,8 @@ SYSTEM = (
     "entity_existence: use for explicit presence/absence of an approved eligible entity related to the returned rows, "
     "with negated=true for absence. Not for an event related to a root entity unless the event itself is registered. "
     "Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
+    "For absence of a related record, use the record entity, not a positively related owner entity, when the record is registered. "
+    "When the same table is used in multiple roles, describe the returned/grouped population rather than the joined measurement. "
     "For a percentage, do not confuse its numerator population with its output population. "
     "A deployed entity describes positive deployment only, not the absence of deployment. "
     "Use entity_counts and entity_population, not the legacy guard fields (set those to [] and null). "
@@ -230,6 +237,44 @@ def _equal_keys(predicates, a, a_key, b, b_key):
     return False
 
 
+def _nonnull(predicates, alias):
+    # A mandatory comparison to a non-null literal proves a real row,
+    # unlike a LEFT JOIN ON predicate evaluated before null extension.
+    return any(isinstance(p, exp.EQ) and any(
+        isinstance(c, exp.Column) and c.table.lower()==alias and isinstance(v, exp.Literal)
+        for c,v in ((p.this,p.expression),(p.expression,p.this))) for p in predicates)
+
+
+def _unique_per_entity(scope, alias, catalog):
+    """Prove no fan-out via declared many-to-one paths only."""
+    sources = physical(scope)
+    if len(sources)!=len(scope.selected_sources):
+        return False
+    if any(_side(j) in ("RIGHT","FULL") for j in scope.expression.args.get("joins") or []):
+        return False
+    predicates = _where(scope)
+    for j in scope.expression.args.get("joins") or []:
+        predicates += _on(j)
+    covered={alias}
+    while True:
+        before=len(covered)
+        for a in tuple(covered):
+            info=catalog.table(sources[a])
+            if info is None:
+                continue
+            for b,t in sources.items():
+                target=catalog.table(t)
+                if b in covered or target is None or not target.primary_key:
+                    continue
+                for group in info.foreign_key_groups or [[fk] for fk in info.foreign_keys]:
+                    if (all(fk["referenced_table"]==t for fk in group)
+                        and {fk["referenced_column"] for fk in group}==set(target.primary_key)
+                        and all(_equal_keys(predicates,a,fk["column"],b,fk["referenced_column"]) for fk in group)):
+                        covered.add(b)
+        if before==len(covered):
+            return covered==set(sources)
+
+
 def _related_ok(scope, alias, rule, extra=(), *, nullable_key=False):
     related = rule.related
     if related is None:
@@ -240,7 +285,7 @@ def _related_ok(scope, alias, rule, extra=(), *, nullable_key=False):
     for other, table in physical(scope).items():
         if table != related.table:
             continue
-        if not _nullable(scope, other):
+        if not _nullable(scope, other) or _nonnull(_where(scope)+list(extra), other):
             if (_equal_keys(predicates, alias, rule.key, other, related.foreign_key)
                     and all(_has(predicates, other, col, val) for col, val in related.filters.items())):
                 return True
@@ -261,7 +306,7 @@ def _related_ok(scope, alias, rule, extra=(), *, nullable_key=False):
         query = predicate.this
         if isinstance(query, exp.Subquery):
             query = query.this
-        if not isinstance(query, exp.Select) or query.args.get("joins") or any(
+        if not isinstance(query, exp.Select) or query.args.get("joins") or any(query.find_all(exp.AggFunc)) or any(
                 query.args.get(k) is not None for k in ("group", "having", "limit", "offset", "with", "with_")):
             continue
         tables = list(query.find_all(exp.Table))
@@ -280,6 +325,16 @@ def _related_ok(scope, alias, rule, extra=(), *, nullable_key=False):
 
 def _count_operand(node):
     operand = node.this
+    if isinstance(node, exp.Sum):
+        # Only the exact indicator SUM(CASE WHEN p THEN 1 ELSE 0 END)
+        # represents a count; arbitrary sums are not entity counts.
+        if not isinstance(operand, exp.Case):
+            return None,False,[]
+        branches=operand.args.get("ifs") or []
+        if (operand.this is not None or len(branches)!=1 or not _numeric(branches[0].args.get("true"),1)
+                or not _numeric(operand.args.get("default"),0)):
+            return None,False,[]
+        return branches[0].args["true"],False,conjuncts(branches[0].this)
     distinct = isinstance(operand, exp.Distinct)
     if distinct:
         if len(operand.expressions) != 1:
@@ -306,37 +361,44 @@ def _entity_count_ok(node, scope, obligation, rule, catalog):
     operand, distinct, extra = _count_operand(node)
     sources = physical(scope)
     candidates = [a for a, table in sources.items() if table == rule.table]
+    # A declared FK is a valid identity for an unfiltered entity, without
+    # an unnecessary target join. A filtered entity still needs its owner.
+    if (not candidates and isinstance(operand, exp.Column) and not rule.filters
+            and rule.related is None):
+        event_alias=operand.table.lower()
+        event_table=sources.get(event_alias)
+        return bool(event_table and distinct and operand.name.lower() in foreign_keys_to(catalog,event_table,rule))
     if isinstance(operand, exp.Column) and operand.table.lower() in candidates:
         candidates = [operand.table.lower()]
-    elif len(candidates) != 1:
-        return False
     for alias in candidates:
         own_key = (isinstance(operand, exp.Column) and operand.table.lower() == alias
                    and operand.name.lower() == rule.key)
-        sole_entity = len(sources) == 1 and len(scope.selected_sources) == 1
+        nonnull = not _nullable(scope,alias) or _nonnull(_where(scope)+extra,alias)
+        unique = _unique_per_entity(scope,alias,catalog)
         if isinstance(operand, (exp.Star, exp.Literal)):
-            conditional = bool(extra) and bool(rule.filters) and all(
-                _has(extra, alias, col, val) for col, val in rule.filters.items())
-            if not sole_entity and not (conditional and not obligation.distinct):
+            # COUNT(DISTINCT 1) is never a count of distinct entities.
+            if distinct or not nonnull or not unique:
+                continue
+            if isinstance(node, exp.Sum) and _nullable(scope,alias) and not _nonnull(extra,alias):
                 continue
         elif isinstance(operand, exp.Column):
             if not own_key:
                 event_alias = operand.table.lower()
                 event_table = sources.get(event_alias)
-                if not event_table or _nullable(scope, alias):
+                if not event_table or not nonnull:
                     continue
                 if operand.name.lower() not in foreign_keys_to(catalog, event_table, rule):
                     continue
-                if not _equal_keys(_predicates(scope, alias) + extra, alias, rule.key,
+                if not _equal_keys(_predicates(scope, alias,nullable_key=nonnull) + extra, alias, rule.key,
                                    event_alias, operand.name.lower()):
                     continue
         else:
             continue
-        if obligation.distinct and not distinct and not sole_entity:
+        if not distinct and not unique:
             continue
-        if not _eligible(scope, alias, rule, extra, nullable_key=own_key):
+        if not _eligible(scope, alias, rule, extra, nullable_key=own_key or nonnull):
             continue
-        if not _related_ok(scope, alias, rule, extra, nullable_key=own_key):
+        if not _related_ok(scope, alias, rule, extra, nullable_key=own_key or nonnull):
             continue
         return True
     return False
@@ -467,7 +529,7 @@ def _existence_ok(root, scopes, obligation, rule, catalog):
         if isinstance(query, exp.Subquery):
             query = query.this
         inner = scopes.get(id(query))
-        if inner is None or any(query.args.get(k) is not None for k in ("group","having","limit","offset")):
+        if inner is None or any(query.find_all(exp.AggFunc)) or any(query.args.get(k) is not None for k in ("group","having","limit","offset")):
             continue
         # Require a complete physical FK correlation, not just any
         # comparison to an outer column.
@@ -482,10 +544,56 @@ def _existence_ok(root, scopes, obligation, rule, catalog):
         )
         if not correlated:
             continue
+        # An eligible outer owner can test existence of its related
+        # child directly; requiring a redundant owner join is incorrect.
+        if rule.related:
+            for a,t in outer.items():
+                if t!=rule.table or a in inner.selected_sources or _nullable(root,a) or not _eligible(root,a,rule):
+                    continue
+                for b,u in local.items():
+                    if (u==rule.related.table and not _nullable(inner,b)
+                            and _equal_keys(conditions,a,rule.key,b,rule.related.foreign_key)
+                            and all(_has(_predicates(inner,b),b,col,val) for col,val in rule.related.filters.items())):
+                        return True
         for alias,table in local.items():
             if table==rule.table and not _nullable(inner,alias) and _eligible(inner,alias,rule) and _related_ok(inner,alias,rule):
                 return True
     return False
+
+
+def _population_ok(scope, rule, scopes, seen=None):
+    seen=set() if seen is None else seen
+    if id(scope) in seen:
+        return False
+    seen.add(id(scope))
+    aliases=[a for a,t in physical(scope).items() if t==rule.table]
+    if len(aliases)>1:
+        group=scope.expression.args.get("group")
+        keys=[c for c in local_nodes(group,scope,exp.Column) if c.name.lower()==rule.key]
+        # In a self-join, use the grouped identity, not every alias.
+        aliases=[a for a in aliases if any(c.table.lower()==a for c in keys)]
+    if len(aliases)==1:
+        a=aliases[0]
+        return _eligible(scope,a,rule) and not _nullable(scope,a) and _related_ok(scope,a,rule)
+    # Simple derived root preserves an already-proven population. Never
+    # infer it from an unrelated scalar subquery or a joined dimension.
+    if not aliases and len(scope.selected_sources)==1:
+        _,source=next(iter(scope.selected_sources.values()))
+        if isinstance(source,Scope) and isinstance(source.expression,exp.Select):
+            return _population_ok(source,rule,scopes,seen)
+    return False
+
+
+def _count_component(node,scope,scopes,component):
+    if component=="whole":
+        return node,scope
+    core,owner=_projection_expression(node,scope,scopes)
+    if isinstance(core,exp.Mul):
+        part,owner=_scaled_operand(core,owner,scopes)
+        core,owner=_projection_expression(part,owner,scopes)
+    if not isinstance(core,exp.Div):
+        return None,owner
+    return (core.this if component=="numerator" else core.expression),owner
 
 
 def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None):
@@ -511,10 +619,7 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
             errors.append("explicit_projection_mismatch")
         for name, prefix in populations:
             rule = rules[name]
-            aliases = [a for a, t in physical(root).items() if t == rule.table]
-            if len(aliases) != 1 or not any(
-                    _eligible(root, a, rule) and not _nullable(root, a) and _related_ok(root, a, rule)
-                    for a in aliases):
+            if not _population_ok(root,rule,scopes):
                 errors.append(prefix + "_population_unproved")
         for obligation in requirements.entity_existence:
             if not _existence_ok(root, scopes, obligation, rules[obligation.entity_id], catalog):
@@ -525,14 +630,16 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
         for obligation, prefix in obligations:
             if obligation.target == "output":
                 idx = obligation.output_index
-                nodes = _trace(projections[idx], root, scopes) if idx < len(projections) else []
+                component,owner = _count_component(projections[idx],root,scopes,obligation.component) if idx < len(projections) else (None,root)
+                nodes = _trace(component,owner,scopes)
             else:
                 nodes = []
                 for name in ("where", "having"):
                     nodes.extend(_trace(tree.args.get(name), root, scopes))
             # Deliberately conservative on mixed count expressions. All
             # counts in the obligated expression must satisfy this entity.
-            counts = [(node, _scope_for_count(node, scopes)) for node, _ in nodes if isinstance(node, exp.Count)]
+            counts = [(node, _scope_for_count(node, scopes)) for node, _ in nodes
+                      if isinstance(node,exp.Count) or (isinstance(node,exp.Sum) and _count_operand(node)[0] is not None)]
             if not counts or not all(scope is not None and _entity_count_ok(node, scope, obligation,
                     rules[obligation.entity_id], catalog) for node, scope in counts):
                 suffix = str(obligation.output_index + 1) if obligation.output_index is not None else "filter"
