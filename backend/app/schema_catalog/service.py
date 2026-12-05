@@ -153,8 +153,11 @@ class Catalog:
 
 @lru_cache
 def load_catalog() -> Catalog:
-    path = get_settings().catalog_file
-    data = json.loads(path.read_text(encoding="utf-8"))
+    return catalog_from_data(json.loads(get_settings().catalog_file.read_text(encoding="utf-8")))
+
+
+def catalog_from_data(data: dict) -> Catalog:
+    """Build a structural catalog without changing active authorization."""
     catalog = Catalog(database=data.get("database", ""))
     for t in data.get("tables", []):
         info = TableInfo(

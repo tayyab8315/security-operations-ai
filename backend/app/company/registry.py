@@ -57,6 +57,7 @@ class CompanyProfile(BaseModel):
     term_table_synonyms: dict[str, list[str]]
     role_table_groups: dict[str, Literal["ALL"] | list[str]]
     row_scope: RowScope | None
+    row_policies: dict[str, dict[Identifier, Identifier]] = Field(default_factory=dict)
     prompt_rules: PromptRules
 
     @model_validator(mode="after")
@@ -83,6 +84,13 @@ class CompanyProfile(BaseModel):
                 raise ValueError("Metric filters differ from entity metadata")
             if self.metrics[metric].get("assignment_filters", {}) != (rule.related.filters if rule.related else {}):
                 raise ValueError("Metric related filters differ from entity metadata")
+        for role, policies in self.row_policies.items():
+            tables = self.role_table_groups.get(role)
+            if tables is None or (tables != "ALL" and not set(policies).issubset(tables)):
+                raise ValueError("Row policy requires table permission")
+            if self.row_scope and self.row_scope.role == role:
+                if any(t in self.row_scope.tables and c != self.row_scope.column for t,c in policies.items()):
+                    raise ValueError("Conflicting row policies")
         return self
 
     def public_context(self):
@@ -106,7 +114,7 @@ def validate_runtime(profile: CompanyProfile):
     fields = ("definitions", "metrics", "status_vocabularies", "synthetic_status_columns",
               "term_table_synonyms", "role_table_groups", "row_scope", "prompt_rules",
               "catalog_path", "examples_path", "benchmark_path", "business_domains", "industry",
-              "entity_rules", "legacy_person_entities", "metric_entities")
+              "entity_rules", "legacy_person_entities", "metric_entities", "row_policies")
     if any(getattr(profile, field) != getattr(baseline, field) for field in fields):
         raise ValueError("Profile policy differs from the reviewed security runtime; generic activation is pending")
 

@@ -48,6 +48,7 @@ from app.text_to_sql.validator import validate_sql
 from app.text_to_sql.correctness import semantic_count_errors, aggregate_lineage_errors
 from app.semantic_layer.metrics import DataIntent, METRICS
 from app.company.registry import get_company_profile
+from app.auth.row_policy import row_scope_ok, scope_columns
 
 MAX_CORRECTIONS = 2
 
@@ -181,13 +182,10 @@ class TextToSQLEngine:
             f"Q: {e['question']}\nSQL: {e['sql']}" for e in examples
         ) or "(none)"
         scope = ""
-        if role == Role.guard and business_user_id is not None:
-            scope = (
-                f"\nAUTHENTICATED SCOPE: the caller is a guard, business user_id = "
-                f"{business_user_id}. For personal-record tables (attendance_records, "
-                f"leave_requests, leave_balances, shift_assignments) you MUST restrict "
-                f"rows to user_id = {business_user_id}."
-            )
+        policies = scope_columns(get_company_profile(), role)
+        if policies and business_user_id is not None:
+            scope = "\nAUTHENTICATED SCOPE: apply a mandatory WHERE equality to EACH restricted table alias. "
+            scope += "; ".join(f"{table}.{column} = {business_user_id}" for table,column in sorted(policies.items()))
         system = (
             "You are a Text-to-SQL engine for the active company's MariaDB database. "
             "Output JSON ONLY with this shape: "
@@ -243,53 +241,8 @@ class TextToSQLEngine:
     # Guard row-scope enforcement on the validated AST
     # ------------------------------------------------------------------
     def _guard_scope_ok(self, sql: str, business_user_id: int, tables: list[str]) -> bool:
-        if not (set(tables) & OWN_ROW_TABLES):
-            return True
-        try:
-            tree = sqlglot.parse_one(sql, read="mysql")
-            # Conservative policy for personal records: a flat SELECT with
-            # an explicit, mandatory WHERE restriction for EACH own-row
-            # table alias. Nested queries/CTEs/UNION require separate review.
-            if not isinstance(tree, exp.Select) or tree.args.get("with") or tree.args.get("with_"):
-                return False
-            if len(list(tree.find_all(exp.Select))) != 1:
-                return False
-            if any(tree.find_all(exp.Subquery)) or any(tree.find_all(exp.Union)):
-                return False
-            sources = list(tree.find_all(exp.Table))
-            own = [t for t in sources if t.name.lower() in OWN_ROW_TABLES]
-            if not own or len({t.alias_or_name.lower() for t in sources}) != len(sources):
-                return False
-            where = tree.args.get("where")
-            if where is None:
-                return False
-
-            def conjuncts(node):
-                if isinstance(node, exp.Paren):
-                    return conjuncts(node.this)
-                if isinstance(node, exp.And):
-                    return conjuncts(node.this) + conjuncts(node.expression)
-                return [node]
-
-            restricted = set()
-            for predicate in conjuncts(where.this):
-                if not isinstance(predicate, exp.EQ):
-                    continue
-                for col, literal in ((predicate.this, predicate.expression),
-                                     (predicate.expression, predicate.this)):
-                    if not isinstance(col, exp.Column) or col.name.lower() != "user_id":
-                        continue
-                    if not isinstance(literal, exp.Literal) or literal.is_string:
-                        continue
-                    if literal.name != str(business_user_id):
-                        continue
-                    if col.table:
-                        restricted.add(col.table.lower())
-                    elif len(sources) == 1:
-                        restricted.add(sources[0].alias_or_name.lower())
-            return all(t.alias_or_name.lower() in restricted for t in own)
-        except Exception:
-            return False
+        """Compatibility entry point for existing tests."""
+        return row_scope_ok(sql, business_user_id, tables, scope_columns(get_company_profile(), Role.guard))
 
     # ------------------------------------------------------------------
     # Deterministic verification (spec §5.11)
@@ -478,10 +431,8 @@ class TextToSQLEngine:
                     elif semantic_requirement_errors(requirements, symbolic_candidate.sql, self.catalog):
                         symbolic_candidate = None
                         symbolic_reason = "semantic_contract_rejected"
-                    elif role == Role.guard and set(validated.tables) & OWN_ROW_TABLES and (
-                        business_user_id is None or not self._guard_scope_ok(
-                            symbolic_candidate.sql, business_user_id, validated.tables)
-                    ):
+                    elif not row_scope_ok(symbolic_candidate.sql, business_user_id, validated.tables,
+                                          scope_columns(get_company_profile(), role)):
                         symbolic_candidate = None
                         symbolic_reason = "requires_existing_row_scope_path"
                     else:
@@ -626,15 +577,11 @@ class TextToSQLEngine:
                 continue
 
             # Guard row-scope: enforced on the validated AST, never in prompts alone.
-            if role == Role.guard and set(validation.tables) & OWN_ROW_TABLES:
-                if business_user_id is None:
-                    outcome.status = "denied"
-                    outcome.error = "Guard account is not linked to a business user; personal records cannot be scoped safely."
-                    break
-                if not self._guard_scope_ok(sql, business_user_id, validation.tables):
-                    outcome.status = "denied"
-                    outcome.error = "Query over personal records was not restricted to the caller's own rows; denied rather than risk leaking other employees' data."
-                    break
+            policies = scope_columns(get_company_profile(), role)
+            if not row_scope_ok(sql, business_user_id, validation.tables, policies):
+                outcome.status = "denied"
+                outcome.error = "Query does not prove every required authenticated row restriction."
+                break
 
             review_status = "not_requested"
             failure_stage = "semantic_review"
