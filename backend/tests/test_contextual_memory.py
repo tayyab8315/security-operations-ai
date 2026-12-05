@@ -137,3 +137,57 @@ def test_legacy_unbound_history_not_reused(monkeypatch):
     turn(w,"Count records")
     ctx=g.routing_inputs[-1]["conversation_context"]
     assert not ctx["recent_messages"]
+
+
+def test_corrective_followup_removes_previous_assumed_filter(monkeypatch):
+    w,g,e=workflow(monkeypatch,[
+        db("Count currently employed guards",intent={"operation":"count","entity":"guard","requested_filters":["still employed"],"simple_metric":"active_guard_count"}),
+        {**db("Count all guards regardless of employment status","correction","roman_urdu",
+               {"operation":"count","entity":"guard","requested_filters":[]}),
+         "interpreted_utterance":"I asked for the total."},
+    ])
+    turn(w,"tmhary pas kitny guards hai")
+    answer=turn(w,"mny total pochy")
+    assert answer["route"]=="database"
+    assert e.calls[-1][0]=="Count all guards regardless of employment status"
+    context=e.calls[-1][1]["conversation_context"]
+    assert context["relation"]=="correction"
+    assert context["interpreted_utterance"]=="I asked for the total."
+    assert context["previous_turn"]["intent"]["requested_filters"]==["still employed"]
+    assert e.calls[-1][1]["data_intent"]["simple_metric"] is None
+    assert g.routing_calls==2
+
+
+def test_context_clarification_disagreement_requires_two_matching_reviews(monkeypatch):
+    mistaken=dict(route="clarification",language="roman_urdu",standalone_question="Count purchase orders",
+                  context_relation="new",clarification_question="Which purchase orders?")
+    corrected={**db("Count all guards","correction","roman_urdu",{"entity":"guard","operation":"count"}),
+               "interpreted_utterance":"I asked for the total."}
+    w,g,e=workflow(monkeypatch,[db("Count currently employed guards"),mistaken,corrected,corrected])
+    turn(w,"tmhary pas kitny guards hai")
+    answer=turn(w,"mny total pochy")
+    assert answer["route"]=="database"
+    assert answer["verification"]["routing"]["scope_review"]=="context_reconciled"
+    assert answer["verification"]["routing"]["reconciliation_attempts"]==1
+    assert e.calls[-1][0]=="Count all guards"
+    assert g.routing_calls==4
+
+
+def test_context_review_conflict_remains_clarification(monkeypatch):
+    mistaken=dict(route="clarification",language="english",standalone_question="Count records",
+                  context_relation="follow_up",clarification_question="Which record population?")
+    w,g,e=workflow(monkeypatch,[db("Count records"),mistaken,
+                               db("Count all records","correction"),db("Count only archived records","correction")])
+    turn(w,"Count records")
+    assert turn(w,"I mean the full set")["route"]=="clarification"
+    assert len(e.calls)==1
+
+
+def test_scope_refusal_is_not_overridden_by_context_recovery(monkeypatch):
+    w,g,e=workflow(monkeypatch,[db("Count records"),
+        dict(route="out_of_scope",context_relation="new"),
+        db("Count all records","correction")])
+    turn(w,"Count records")
+    result=turn(w,"Unrelated request")
+    assert result["route"]=="technical_error"
+    assert len(e.calls)==1 and g.routing_calls==3

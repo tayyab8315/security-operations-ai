@@ -101,6 +101,7 @@ def persist_context(state):
     turn={"request_id":req,"question":raw,
           "resolved_question":clipped(state.get("resolved_question"),MAX_QUESTION_CHARS),
           "route":route,"relation":relation,
+          "interpreted_utterance":clipped(state.get("interpreted_utterance"),MAX_QUESTION_CHARS),
           "intent":_intent_snapshot(state.get("data_intent"))}
     updates["previous_turn"]=turn
     updates["context_summary"]="route="+route
@@ -113,7 +114,7 @@ def persist_context(state):
             "resolved_question":turn["resolved_question"],
             "clarification_question":clipped(state.get("clarification_question") or answer),
             "intent":turn["intent"],"request_id":req}
-    elif route=="technical_error" and relation in ("clarification_answer","unresolved") and pending:
+    elif route=="technical_error" and relation in ("clarification_answer","correction","unresolved") and pending:
         updates["pending_clarification"]=pending
     else:
         updates["pending_clarification"]={}

@@ -111,3 +111,15 @@ def test_conditional_count_on_nullable_eligible_users():
            "FROM roles r LEFT JOIN users u ON u.role_id=r.role_id GROUP BY r.role_id,r.role_code")
     assert not errors(r, sql)
     assert errors(r, sql.replace("THEN 1 END", "THEN 1 ELSE 0 END"))
+
+
+def test_unrestricted_entity_count_does_not_inherit_employment_filter():
+    from app.text_to_sql.requirements import Requirements, semantic_requirement_errors
+    from app.schema_catalog.service import load_catalog
+    r=Requirements(outputs=["total guards"],simple_metric=None,entity_population="guard",
+                   entity_counts=[{"entity_id":"guard","target":"output","output_index":0,"distinct":False}],
+                   percentage_outputs=[],instructions=[])
+    catalog=load_catalog()
+    assert not semantic_requirement_errors(r,"SELECT COUNT(*) FROM users WHERE role_id=3",catalog)
+    assert semantic_requirement_errors(r,"SELECT COUNT(*) FROM users WHERE role_id=3 AND status=1",catalog)
+    assert semantic_requirement_errors(r,"SELECT COUNT(*) FROM users WHERE status=1",catalog)

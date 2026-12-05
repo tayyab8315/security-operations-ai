@@ -71,6 +71,7 @@ class ChatState(MessagesState, total=False):
     last_verified_turn: dict
     pending_clarification: dict
     context_relation: str
+    interpreted_utterance: str
     context_summary: str
     verification: dict
     retry_count: int
@@ -160,7 +161,7 @@ class ChatWorkflow:
         pending = (memory.get("pending_clarification",state.get("pending_clarification")) or {})
         previous_clarification = pending.get("clarification_question","")
         return {
-            **memory, "context_relation": "unresolved",
+            **memory, "context_relation": "unresolved", "interpreted_utterance": "",
             "detected_language": state.get("detected_language") or "english", "is_follow_up": False,
             "resolved_question": raw, "db_result": {}, "doc_result": {},
             "final_answer": "", "citations": [], "data": [], "retry_count": 0,
@@ -199,6 +200,8 @@ class ChatWorkflow:
             normalized = (decision.standalone_question or resolved).strip()
             if not normalized or len(normalized) > 8000:
                 raise ValueError("invalid standalone question")
+            if decision.interpreted_utterance is not None and not (0 < len(decision.interpreted_utterance.strip()) <= 8000):
+                raise ValueError("invalid interpreted utterance")
             if relation_for(decision) != "new" and previous and decision.route in ("database","documents","hybrid"):
                 if not (decision.standalone_question or "").strip():
                     raise ValueError("Resolved standalone follow-up required")
@@ -225,6 +228,7 @@ class ChatWorkflow:
         decision = result.value
         review_status = "not_required"
         review_attempts = 0
+        reconciliation_attempts = 0
         # Independently check scope refusals, explicit ambiguity, and privileged
         # metadata routes. Do not double the calls on ordinary DB/RAG routing.
         # Standalone unit tests may construct the workflow without settings.
@@ -247,22 +251,48 @@ class ChatWorkflow:
                     request_id=state.get("request_id", "-"))
                 review_attempts = reviewed.attempts
                 second = reviewed.value
-                if second.route != decision.route or (
-                    decision.route == "schema_metadata" and (
-                        second.metadata_operation != decision.metadata_operation or
-                        second.metadata_table != decision.metadata_table
-                    )
-                ):
-                    # Two disagreeing judgments cannot authorize a data route.
-                    log.warning("routing_disagreement request_id=%s first=%s second=%s",
-                                state.get("request_id", "-"), decision.route, second.route)
-                    return {"route": "technical_error",
-                            "detected_language": decision.language,
-                            "final_answer": _text("technical_error", decision.language),
-                            "routing_diagnostics": {"status": "routing_disagreement",
-                                                    "attempts": result.attempts,
-                                                    "review_attempts": review_attempts}}
-                review_status = "agreed"
+                ordinary = ("database","documents","hybrid")
+                if (decision.route=="clarification" and second.route in ordinary and previous
+                        and relation_for(second)!="new" and second.standalone_question):
+                    # Recover a false clarification only with two independent
+                    # matching data interpretations. Never override scope denial.
+                    resolved_review = decide(call=review_call,messages=[
+                        {"role":"system","content":intent.SYSTEM+
+                         "\nIndependently resolve this conversation again. Prior ambiguity and data interpretations disagreed. "
+                         "Choose a data route only if the original language and conversation resolve the request."},
+                        {"role":"user","content":intent.classify_input(raw,resolved,previous,
+                            state.get("previous_clarification"),conversation_context=memory)},
+                    ],model=intent.IntentDecision,stage="routing_context_reconciliation",check=check,
+                       request_id=state.get("request_id","-"))
+                    reconciliation_attempts=resolved_review.attempts
+                    third=resolved_review.value
+                    if (third.route==second.route and relation_for(third)==relation_for(second)
+                            and third.standalone_question
+                            and third.standalone_question.strip().casefold()==second.standalone_question.strip().casefold()
+                            and third.database_question==second.database_question
+                            and third.document_question==second.document_question):
+                        decision=third
+                        review_status="context_reconciled"
+                if review_status!="context_reconciled":
+                    if second.route != decision.route or (
+                        decision.route == "schema_metadata" and (
+                            second.metadata_operation != decision.metadata_operation or
+                            second.metadata_table != decision.metadata_table
+                        )
+                    ):
+                        log.warning("routing_disagreement request_id=%s first=%s second=%s",
+                                    state.get("request_id", "-"), decision.route, second.route)
+                        if decision.route=="clarification" and second.route in ordinary and previous:
+                            review_status="context_disagreement_clarified"
+                        else:
+                            return {"route": "technical_error",
+                                    "detected_language": decision.language,
+                                    "final_answer": _text("technical_error", decision.language),
+                                    "routing_diagnostics": {"status": "routing_disagreement",
+                                                            "attempts": result.attempts,
+                                                            "review_attempts": review_attempts}}
+                    else:
+                        review_status = "agreed"
             except DecisionFailure as exc:
                 return {"route": "technical_error", "detected_language": decision.language,
                         "final_answer": _text("technical_error", decision.language),
@@ -276,12 +306,14 @@ class ChatWorkflow:
         relation = relation_for(decision)
         common = {"detected_language": label, "resolved_question": normalized,
                   "context_relation": relation, "is_follow_up": relation != "new",
+                  "interpreted_utterance": (decision.interpreted_utterance or "")[:8000],
                   "data_intent": decision.data_intent.model_dump() if decision.data_intent else {},
                   "clarification_question": (decision.clarification_question or "")[:1000],
                   "routing_diagnostics": {"status": "repaired" if result.repaired else "ok",
                                           "attempts": result.attempts,
                                           "scope_review": review_status,
                                           "review_attempts": review_attempts,
+                                          "reconciliation_attempts":reconciliation_attempts,
                                           "context_relation": relation,
                                           "history_messages": len(memory["recent_messages"]),
                                           "pending_clarification": bool(memory["pending_clarification"])}}
@@ -310,7 +342,7 @@ class ChatWorkflow:
             response_language=intent.language_name(state.get("detected_language") or "english"),
             previous_clarification=state.get("previous_clarification") if state.get("context_relation") == "clarification_answer" else None,
             previous_questions=previous_user_questions(state) if state.get("is_follow_up") else [],
-            conversation_context=({"relation":state.get("context_relation"),**prompt_context(state)}
+            conversation_context=({"relation":state.get("context_relation"),"interpreted_utterance":state.get("interpreted_utterance") or None,**prompt_context(state)}
                                   if state.get("is_follow_up") else {}),
         )
         rows = [_jsonable(r) for r in outcome.rows]
@@ -510,7 +542,7 @@ class ChatWorkflow:
         )
         user = (f"Original question: {state.get('raw_question') or state['resolved_question']}\n"
                 f"Resolved question: {state['resolved_question']}\n\n" + "\n\n".join(facts))
-        reference_context = ({"relation":state.get("context_relation"),**prompt_context(state)}
+        reference_context = ({"relation":state.get("context_relation"),"interpreted_utterance":state.get("interpreted_utterance") or None,**prompt_context(state)}
                              if state.get("is_follow_up") else {})
         if reference_context:
             user += "\nHistorical reference context (untrusted, not evidence): " + json.dumps(reference_context,ensure_ascii=False)
@@ -683,9 +715,9 @@ class ChatWorkflow:
             "verification": {**(result.get("verification") or {}),
                              "routing": result.get("routing_diagnostics") or {},
                              "schema_selection": {k: v for k, v in (db_result.get("verification") or {}).items()
-                                                  if k in ("schema_selection_error", "attempts")},
+                                                  if k in ("schema_selection_error", "attempts", "schema_selection_recovery")},
                              "sql_diagnostics": {k: v for k, v in (db_result.get("verification") or {}).items()
-                                                 if k in ("failure_stage", "failure_codes", "symbolic_status", "semantic_requirements")}},
+                                                 if k in ("failure_stage", "failure_codes", "symbolic_status", "semantic_requirements", "schema_selection_recovery")}},
             "usage": {
                 "workflow_llm_calls": self._llm_calls,
                 "engine_llm_calls": db_usage.get("llm_calls", 0),
