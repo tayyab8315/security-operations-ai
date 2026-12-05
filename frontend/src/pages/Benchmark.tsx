@@ -80,6 +80,9 @@ export default function Benchmark() {
   const excluded = all.length - passed - failed
   const transportFailures = all.filter(r => r.error_kind).length
   const generated = all.filter(r => r.generated_sql)
+  const matches = all.filter(r => r.dimensions?.result === "match" && r.dimensions?.projection === "match").length
+  const compared = all.filter(r => r.dimensions?.execution === "completed").length
+  const emptyMatches = all.filter(r => r.dimensions?.empty_match).length
   const symbolic = generated.filter(r => r.query_details?.generation_strategy === 'symbolic').length
   const remaining = cases.filter(c => !results[c.id])
   const retry = cases.filter(c => results[c.id] && results[c.id].status !== 'passed')
@@ -95,6 +98,7 @@ export default function Benchmark() {
       first_attempt_accuracy: firstAccuracy, first_attempt_passed: firstPassed, first_attempt_failed: firstFailed,
       total_attempts: allAttempts.length, recorded_llm_calls: calls,
       transport_failures: transportFailures, generated_sql_count: generated.length, symbolic_sql_count: symbolic,
+      result_matches: matches, result_comparisons: compared, empty_result_matches: emptyMatches,
       elapsed_ms: totalMs, cases: cases.map(c => ({ ...c, result: results[c.id] ?? null, attempts: attempts[c.id] ?? [] })),
     }
     const url = URL.createObjectURL(new Blob([JSON.stringify(report, null, 2)], { type: 'application/json' }))
@@ -124,6 +128,7 @@ export default function Benchmark() {
         <div className="benchmark-stats">
           {[['Latest accuracy', accuracy], ['First-attempt accuracy', firstAccuracy], ['Passed', passed], ['Failed', failed], ['Unscored', excluded],
             ['Passes / full suite', passed + '/' + (cases.length || 1)],
+            ['Result matches / executed', matches + '/' + compared], ['Empty matches (unscored)', emptyMatches],
             ['Transport failures', transportFailures], ['Symbolic SQL', symbolic + '/' + generated.length],
             ['Coverage', passed + failed + '/' + (cases.length || 1)], ['Recorded LLM calls', calls],
             ['Total case time', (totalMs / 1000).toFixed(1) + 's']].map(([label, value]) => (
@@ -168,6 +173,8 @@ export default function Benchmark() {
               {r.reference_sql && <><h3>Reference SQL</h3><pre>{r.reference_sql}</pre></>}
               {r.generated_sql && <><h3>Generated SQL</h3><pre>{r.generated_sql}</pre></>}
               {r.verification && <><h3>Verification and routing diagnostics</h3><pre>{JSON.stringify(r.verification, null, 2)}</pre></>}
+              {r.dimensions && <><h3>Evaluation dimensions</h3><pre>{JSON.stringify(r.dimensions, null, 2)}</pre></>}
+              {r.candidate_diagnostics?.filter(d => d.stage !== "accepted").map((d, i) => <details key={i}><summary>Rejected candidate {d.attempt} — {d.stage}</summary><p>Not an accepted answer. May not have executed.</p><pre>{d.sql}</pre><pre>{d.codes.join(", ")}</pre></details>)}
               {r.query_details && <><h3>Query details</h3><pre>{JSON.stringify(r.query_details, null, 2)}</pre></>}
               <button disabled={running} onClick={() => void run([c], false)}>Run again</button>
             </>}

@@ -12,7 +12,7 @@ from app.auth.deps import CurrentUser, require_role
 from app.database.models import Role
 from app.database.session import get_db
 from app.core.logging import get_logger
-from app.evaluation.benchmark import cases, grade, reference
+from app.evaluation.benchmark import cases, grade, reference, comparison_dimensions
 
 router = APIRouter(prefix="/api/benchmark", tags=["benchmark"])
 admin = require_role(Role.admin)
@@ -65,6 +65,8 @@ def run_case(case_id: str, user: CurrentUser = Depends(admin), db: Session = Dep
                 "reference_sql": case["reference_sql"], "generated_sql": actual.get("sql"),
                 "usage": actual.get("usage"), "verification": actual.get("verification"),
                 "query_details": actual.get("query_details"),
+                "candidate_diagnostics": actual.get("candidate_diagnostics", []),
+                "dimensions": comparison_dimensions(expected, actual) if status not in ("data_changed", "reference_error") else None,
                 "conversation_id": actual.get("conversation_id")}
     finally:
         _run_lock.release()

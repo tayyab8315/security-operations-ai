@@ -45,3 +45,18 @@ def test_non_database_route_and_unverified_sql_fail():
     assert grade(ref, {**actual([{"a": 1}]), "query_details": {}})[0] == "failed"
     assert signature([{"a": None}]) != signature([{"a": 0}])
     assert signature([{"a": "1"}]) != signature([{"a": 1}])
+
+
+def test_empty_match_separates_result_and_semantic_evidence():
+    from app.evaluation.benchmark import comparison_dimensions
+    ref = SimpleNamespace(columns=["a"], rows=[])
+    value = {**actual([]), "result_columns":["alias"]}
+    assert grade(ref,value)[0]=="inconclusive"
+    assert comparison_dimensions(ref,value)=={"execution":"completed","projection":"match","result":"match","semantic":"not_independently_assessed","empty_match":True}
+    assert grade(ref,{**value,"result_columns":["x","y"]})[0]=="failed"
+
+
+def test_technical_failure_not_counted_as_sql_mismatch():
+    from app.evaluation.benchmark import comparison_dimensions
+    ref = SimpleNamespace(columns=["a"],rows=[{"a":1}])
+    assert comparison_dimensions(ref,{"route":"technical_error"})["result"]=="not_assessed"

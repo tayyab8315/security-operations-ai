@@ -71,6 +71,7 @@ class QueryOutcome:
     model: str | None = None
     usage: dict = field(default_factory=dict)
     attempts: int = 0
+    candidate_diagnostics: list[dict] = field(default_factory=list)
     error: str | None = None
 
     @property
@@ -433,8 +434,12 @@ class TextToSQLEngine:
             except Exception:
                 planning_hint = ""
         pending = []
+        diagnostic = None
         for attempt in range(MAX_CORRECTIONS + 1):
-            if attempt == 1 and not pending and symbolic_candidate is None:
+            if diagnostic is not None:
+                diagnostic.update(stage=failure_stage, codes=list(failure_codes))
+                diagnostic = None
+            if attempt == 1 and not pending and symbolic_candidate is None and failure_stage != "semantic_validation":
                 # Reselect from the whole authorized metadata catalog on a correction.
                 try:
                     revised = select_schema(selection_messages(question, metadata, all_definitions, correction, symbolic_enabled=False, requirements=requirement_payload, **context))
@@ -526,6 +531,10 @@ class TextToSQLEngine:
                 correction = _sanitize_error("; ".join(validation.errors))
                 continue
 
+            if role == Role.admin and set(validation.tables).issubset(view) and row_scope_ok(
+                    sql, business_user_id, validation.tables, scope_columns(get_company_profile(), role)):
+                diagnostic = {"attempt": attempt + 1, "sql": sql[:20000], "stage": "pending", "codes": []}
+                outcome.candidate_diagnostics.append(diagnostic)
             failure_stage = "semantic_validation"
             if projection_count is not None:
                 tree = sqlglot.parse_one(sql, read="mysql")
@@ -540,7 +549,8 @@ class TextToSQLEngine:
                               + ". Repair the actual affected output or row filter; use eligible entity keys, "
                                 "approved entity predicates within each relevant count, "
                                 "and multiply percentage ratios by 100. Never add output fields.")
-                pending = []  # do not retry stale candidates without feedback
+                # Existing independent alternatives still receive every check.
+                # Do not discard a potentially valid candidate solely because another failed.
                 continue
             from app.text_to_sql.correctness import synthetic_status_errors
             rule_errors = (semantic_count_errors(locked_metric, sql)
@@ -641,11 +651,16 @@ class TextToSQLEngine:
             outcome.verification = verification
             outcome.summary = self._summarize(plan, result)
             outcome.status = "ok"
+            if diagnostic is not None:
+                diagnostic["stage"] = "accepted"
+                diagnostic = None
             break
         else:
             outcome.status = "error"
             outcome.error = f"Could not produce a valid query after {MAX_CORRECTIONS + 1} attempts. Last problem: {correction}"
 
+        if diagnostic is not None:
+            diagnostic.update(stage=failure_stage, codes=list(failure_codes))
         if outcome.status == "error":
             outcome.verification.update({"failure_stage": failure_stage, "failure_codes": failure_codes,
                                          "semantic_requirements": requirement_status,

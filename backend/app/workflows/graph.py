@@ -310,6 +310,7 @@ class ChatWorkflow:
                                    and outcome.status == "ok"
                                    and outcome.verification.get("verified") is True) else None,
             "usage": outcome.usage,
+            "candidate_diagnostics": outcome.candidate_diagnostics if state["role"] == Role.admin.value else [],
         }
 
     def _doc_query_for(self, state: ChatState, question: str) -> str:
@@ -661,6 +662,8 @@ class ChatWorkflow:
                     and db_result.get("status") == "ok"
                     and (db_result.get("verification") or {}).get("verified") is True
                     else None),
+            "candidate_diagnostics": db_result.get("candidate_diagnostics", []) if role == Role.admin.value else [],
+            "result_columns": db_result.get("columns", []) if role == Role.admin.value and db_result.get("status") == "ok" else None,
             "query_details": (db_result.get("verification") if role == Role.admin.value
                               and result.get("route") in ("database", "hybrid")
                               and db_result.get("status") == "ok"

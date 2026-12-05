@@ -80,6 +80,8 @@ export interface BenchmarkResult {
   verification?: Record<string, unknown>
   query_details?: Record<string, unknown>
   conversation_id?: number
+  candidate_diagnostics?: Array<{ attempt: number; sql: string; stage: string; codes: string[] }>
+  dimensions?: { execution: string; projection: string; result: string; semantic: string; empty_match?: boolean }
 }
 
 export interface Conversation {

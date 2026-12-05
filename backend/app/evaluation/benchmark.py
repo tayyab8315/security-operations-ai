@@ -61,6 +61,27 @@ def reference(case):
     return result
 
 
+def comparison_dimensions(expected, actual):
+    """Separate result evidence from semantics and workflow success."""
+    completed = (actual.get("route") == "database" and
+                 (actual.get("verification") or {}).get("db_status") == "ok" and
+                 (actual.get("query_details") or {}).get("verified") is True and bool(actual.get("sql")))
+    if not completed:
+        return {"execution": "not_completed", "projection": "not_assessed", "result": "not_assessed",
+                "semantic": "not_independently_assessed"}
+    rows = actual.get("data") or []
+    columns = actual.get("result_columns")
+    if columns is None and rows:
+        columns = list(rows[0])
+    projection = "not_assessed" if columns is None else ("match" if len(columns)==len(expected.columns) else "mismatch")
+    try:
+        match = signature(expected.rows, expected.columns)==signature(rows, columns)
+    except ValueError:
+        match = False
+    return {"execution":"completed","projection":projection,"result":"match" if match else "mismatch",
+            "semantic":"not_independently_assessed","empty_match":bool(match and not rows)}
+
+
 def grade(expected, actual, after=None):
     if after is not None and (expected.columns != after.columns or
                               signature(expected.rows, expected.columns) != signature(after.rows, after.columns)):
@@ -73,9 +94,10 @@ def grade(expected, actual, after=None):
     if details.get("verified") is not True or not actual.get("sql"):
         return "failed", "No verified executed SQL."
     got = actual.get("data") or []
-    if any(len(row) != len(expected.columns) for row in got):
+    columns = actual.get("result_columns")
+    if (columns is not None and len(columns) != len(expected.columns)) or any(len(row) != len(expected.columns) for row in got):
         return "failed", "Output column count differs."
-    if signature(expected.rows, expected.columns) != signature(got):
+    if signature(expected.rows, expected.columns) != signature(got, columns):
         return "failed", "Result rows differ (values, column order or multiplicity)."
     if not got:
         # An empty result has no visible output columns in the chat response.
