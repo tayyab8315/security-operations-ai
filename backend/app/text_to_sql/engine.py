@@ -318,7 +318,8 @@ class TextToSQLEngine:
             try:
                 extracted = decide(call=lambda prompt: self._call_llm(prompt, task="planning"),
                     messages=requirement_messages(question, original_question=original_question,
-                        previous_questions=previous_questions or [], previous_clarification=previous_clarification),
+                        previous_questions=previous_questions or [], previous_clarification=previous_clarification,
+                        definitions=all_definitions),
                     model=Requirements, stage="semantic_requirements", check=check_registered_requirements)
                 requirements = extracted.value
                 requirement_status = "repaired" if extracted.repaired else "extracted"

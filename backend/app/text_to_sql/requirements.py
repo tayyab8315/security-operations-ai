@@ -55,6 +55,12 @@ class EntityCount(BaseModel):
         return self
 
 
+class EntityExistence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    entity_id: str = Field(min_length=1, max_length=64)
+    negated: StrictBool
+
+
 class Requirements(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # Null means the question did not explicitly enumerate all output fields.
@@ -62,6 +68,7 @@ class Requirements(BaseModel):
     simple_metric: MetricId | None
     entity_counts: list[EntityCount] = Field(default_factory=list, max_length=24)
     entity_population: str | None = Field(default=None, max_length=64)
+    entity_existence: list[EntityExistence] = Field(default_factory=list, max_length=24)
     # Compatibility input, normalized to the same generic checks.
     guard_counts: list[GuardCount] = Field(default_factory=list, max_length=24)
     guard_population: Literal["any", "employed", "former"] | None = None
@@ -97,10 +104,19 @@ SYSTEM = (
     "entity_counts: each count of an approved business entity, including counts in formulas or row filters. "
     "Choose the entity_id from approved_entities whose definition matches the original request; never invent an ID. "
     "Counting events or assignments belonging to an entity is not counting that entity. "
+    "A list of entities is NOT a count. A count of sites or shifts associated with a person is NOT a person count. "
+    "Do not add a row_filter count for simple eligibility predicates, EXISTS, or NOT EXISTS. "
+    "A row_filter count is only for an actual numeric comparison involving a count of that entity. "
     "For each output use its zero-based output_index; for WHERE/HAVING use row_filter and null output_index. "
     "Use distinct=true for distinct entities or when joins multiply entity rows. "
     "entity_population: entity ID only if the requested root rows or scalar aggregate are over that entity; "
-    "null for unrelated root entities or mixed populations. For meanings not captured by approved entities, use instructions. "
+    "null for unrelated root entities or mixed populations. A grouped result per role, site or customer has that root, "
+    "not the entity being counted or searched in a subquery. Use null unless the approved entity describes the outer population exactly. "
+    "entity_existence: use for explicit presence/absence of an approved eligible entity related to the returned rows, "
+    "with negated=true for absence. Not for an event related to a root entity unless the event itself is registered. "
+    "Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
+    "For a percentage, do not confuse its numerator population with its output population. "
+    "A deployed entity describes positive deployment only, not the absence of deployment. "
     "Use entity_counts and entity_population, not the legacy guard fields (set those to [] and null). "
     "percentage_outputs: zero-based indices of requested percentages (0..100, not 0..1), not raw proportions or rates. "
     "For implicit projections use their natural requested order; do not invent indices for unrequested fields. "
@@ -112,14 +128,15 @@ SYSTEM = (
 )
 
 
-def requirement_messages(question, *, original_question, previous_questions, previous_clarification):
+def requirement_messages(question, *, original_question, previous_questions, previous_clarification, definitions=None, entity_rules=None):
     return [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": json.dumps({
                 "original_question": original_question, "resolved_question": question,
                 "previous_user_questions": previous_questions,
                 "previous_clarification": previous_clarification,
                 "confirmed_metrics": METRICS,
-                "approved_entities": rule_payload(),
+                "approved_entities": rule_payload(entity_rules),
+                "business_definitions": definitions or [],
             }, ensure_ascii=False)}]
 
 
@@ -213,18 +230,31 @@ def _equal_keys(predicates, a, a_key, b, b_key):
     return False
 
 
-def _related_ok(scope, alias, rule, extra=()):
+def _related_ok(scope, alias, rule, extra=(), *, nullable_key=False):
     related = rule.related
     if related is None:
         return True
     # A nullable child ON clause alone cannot prove membership of a root
     # entity. Require a direct nonnullable child join or mandatory EXISTS.
-    predicates = _predicates(scope, alias) + list(extra)
+    predicates = _predicates(scope, alias, nullable_key=nullable_key) + list(extra)
     for other, table in physical(scope).items():
-        if table == related.table and not _nullable(scope, other):
+        if table != related.table:
+            continue
+        if not _nullable(scope, other):
             if (_equal_keys(predicates, alias, rule.key, other, related.foreign_key)
                     and all(_has(predicates, other, col, val) for col, val in related.filters.items())):
                 return True
+        # A nonnull counted LEFT-joined entity key proves an earlier
+        # nullable child matched if its ON equates their declared keys.
+        joins = scope.expression.args.get("joins") or []
+        if nullable_key and _nullable(scope, alias) and not any(_side(j) in ("RIGHT","FULL") for j in joins):
+            positions = {j.this.alias_or_name.lower(): i for i,j in enumerate(joins)}
+            if other in positions and alias in positions and positions[other] < positions[alias]:
+                owner_on = _on(joins[positions[alias]])
+                child_on = _on(joins[positions[other]])
+                if (_equal_keys(owner_on,alias,rule.key,other,related.foreign_key)
+                        and all(_has(predicates+child_on,other,col,val) for col,val in related.filters.items())):
+                    return True
     for predicate in predicates:
         if not isinstance(predicate, exp.Exists):
             continue
@@ -306,7 +336,7 @@ def _entity_count_ok(node, scope, obligation, rule, catalog):
             continue
         if not _eligible(scope, alias, rule, extra, nullable_key=own_key):
             continue
-        if not _related_ok(scope, alias, rule, extra):
+        if not _related_ok(scope, alias, rule, extra, nullable_key=own_key):
             continue
         return True
     return False
@@ -329,7 +359,8 @@ def _obligations(requirements):
 def check_registered_requirements(requirements, rules=None):
     rules = get_entity_rules() if rules is None else rules
     counts, populations = _obligations(requirements)
-    if any(item.entity_id not in rules for item, _ in counts) or any(name not in rules for name, _ in populations):
+    if (any(item.entity_id not in rules for item, _ in counts) or any(name not in rules for name, _ in populations)
+            or any(item.entity_id not in rules for item in requirements.entity_existence)):
         raise ValueError("Unknown entity obligation")
 
 
@@ -350,6 +381,8 @@ def _trace(node, scope, scopes, seen=None):
             if len(matches) == 1:
                 result.extend(_trace(matches[0], source, scopes, seen))
         return result
+    if isinstance(node, exp.Exists):
+        return result  # existence is a separate obligation, not a numeric count
     if isinstance(node, exp.Select):
         nested = scopes.get(id(node))
         if nested is not None:
@@ -420,6 +453,41 @@ def _percentage_scaled(node, scope, scopes):
     return isinstance(fraction, (exp.Div, exp.Avg))
 
 
+def _existence_ok(root, scopes, obligation, rule, catalog):
+    """Conservative proof of a mandatory correlated EXISTS/NOT EXISTS."""
+    from app.text_to_sql.correctness import key_pairs
+    for predicate in _where(root):
+        node = predicate
+        negated = isinstance(node, exp.Not)
+        if negated:
+            node = node.this
+        if not isinstance(node, exp.Exists) or negated != obligation.negated:
+            continue
+        query = node.this
+        if isinstance(query, exp.Subquery):
+            query = query.this
+        inner = scopes.get(id(query))
+        if inner is None or any(query.args.get(k) is not None for k in ("group","having","limit","offset")):
+            continue
+        # Require a complete physical FK correlation, not just any
+        # comparison to an outer column.
+        outer = physical(root)
+        local = physical(inner)
+        conditions = _where(inner)
+        correlated = any(
+            all(_equal_keys(conditions,a,x,b,y) for x,y in pairs)
+            for a,t in local.items() for b,u in outer.items()
+            if b not in inner.selected_sources
+            for pairs in key_pairs(catalog,t,u) if pairs
+        )
+        if not correlated:
+            continue
+        for alias,table in local.items():
+            if table==rule.table and not _nullable(inner,alias) and _eligible(inner,alias,rule) and _related_ok(inner,alias,rule):
+                return True
+    return False
+
+
 def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None):
     if requirements is None:
         return []
@@ -427,9 +495,9 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
     try:
         check_registered_requirements(requirements, rules)
         obligations, populations = _obligations(requirements)
-        if requirements.outputs is None and not obligations and not populations and not requirements.percentage_outputs:
+        if requirements.outputs is None and not obligations and not populations and not requirements.percentage_outputs and not requirements.entity_existence:
             return []
-        for name in {item.entity_id for item, _ in obligations} | {name for name, _ in populations}:
+        for name in {item.entity_id for item, _ in obligations} | {name for name, _ in populations} | {item.entity_id for item in requirements.entity_existence}:
             check_rule_catalog(rules[name], catalog)
         tree = qualified_tree(sql, catalog)
         scopes = {id(s.expression): s for s in traverse_scope(tree) if isinstance(s.expression, exp.Select)}
@@ -448,6 +516,9 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
                     _eligible(root, a, rule) and not _nullable(root, a) and _related_ok(root, a, rule)
                     for a in aliases):
                 errors.append(prefix + "_population_unproved")
+        for obligation in requirements.entity_existence:
+            if not _existence_ok(root, scopes, obligation, rules[obligation.entity_id], catalog):
+                errors.append("entity_existence_unproved_" + obligation.entity_id)
         for idx in requirements.percentage_outputs:
             if idx >= len(projections) or not _percentage_scaled(projections[idx], root, scopes):
                 errors.append(f"percentage_scale_unproved_output_{idx + 1}")

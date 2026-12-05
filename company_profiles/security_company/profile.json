@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "id": "security_company",
-  "version": 2,
+  "version": 3,
   "state": "approved",
   "runtime": "security_v1",
   "name": "Security Company",
@@ -233,7 +233,7 @@
         1
       ],
       "provenance": "CONFIRMED",
-      "meaning": "numeric status rule"
+      "meaning": "1 = active customer, 0 = inactive customer"
     },
     "shifts.status": {
       "values": [
@@ -241,7 +241,7 @@
         1
       ],
       "provenance": "CONFIRMED",
-      "meaning": "numeric status rule"
+      "meaning": "1 = active shift record, 0 = inactive shift record; this alone does not imply availability, publication, deployment or a date window"
     },
     "shifts.publish_status": {
       "values": [
@@ -596,8 +596,8 @@
   },
   "prompt_rules": {
     "routing": "A question such as how many guards are deployed implicitly concerns the company, unlike what is a security guard or how many guards does another company employ. Active (still employed) is not deployed; do not add deployment unless explicitly requested or inherited from a genuine follow-up.",
-    "schema_selection": "Active guards are not necessarily deployed. A deployed-guard measure per shift, site, customer, or inside a vacancy formula is NOT an unrestricted scalar metric. Do not equate a shift's active status with being available for a worker to take.",
-    "sql_generation": "An active or published shift is not necessarily open for a worker to take. A guard has users.role_id = 3; a deployed guard additionally requires users.status = 1 and shift_assignments.status = 'deployed'. Count distinct people across assignments. Active guard count includes unassigned active guards. People and sites are identified by their name columns (users.name, sites.name): when a question names a person or site, match it with = on the name column using the supplied question; do NOT ask for clarification about such a name."
+    "schema_selection": "Active guards are not necessarily deployed. A deployed-guard measure per shift, site, customer, or inside a vacancy formula is NOT an unrestricted scalar metric. Do not equate a shift's active status with being available for a worker to take. Active shift record means shifts.status = 1; distinguish this confirmed numeric state from open/available shifts.",
+    "sql_generation": "An active or published shift is not necessarily open for a worker to take. A guard has users.role_id = 3; a deployed guard additionally requires users.status = 1 and shift_assignments.status = 'deployed'. Count distinct people across assignments. Active guard count includes unassigned active guards. People and sites are identified by their name columns (users.name, sites.name): when a question names a person or site, match it with = on the name column using the supplied question; do NOT ask for clarification about such a name. Active shift record means shifts.status = 1. Do not ask for clarification solely about this confirmed state."
   },
   "entity_rules": {
     "guard": {
@@ -676,6 +676,34 @@
       "filters": {
         "status": 1
       }
+    },
+    "shift": {
+      "description": "Any shift record, irrespective of active status, publication, dates or assignment availability.",
+      "table": "shifts",
+      "key": "shift_id"
+    },
+    "active_shift": {
+      "description": "A shift record with numeric active status; no implication of availability or date.",
+      "table": "shifts",
+      "key": "shift_id",
+      "filters": {
+        "status": 1
+      }
+    },
+    "customer": {
+      "description": "Any customer record, irrespective of status.",
+      "table": "customers",
+      "key": "customer_id"
+    },
+    "site": {
+      "description": "Any site record, irrespective of site status.",
+      "table": "sites",
+      "key": "site_id"
+    },
+    "assignment": {
+      "description": "A historical shift assignment record, not a distinct person or shift.",
+      "table": "shift_assignments",
+      "key": "shift_assignment_id"
     }
   },
   "legacy_person_entities": {

@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import re
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from app.semantic_layer.definitions import DEFINITIONS
+from app.semantic_layer.definitions import DEFINITIONS, STATUS_VOCABULARIES
 from app.company.registry import get_company_profile
 from app.company.entity_rules import rule_payload
 from app.semantic_layer.metrics import MetricId, METRICS, confirmed_metric
@@ -88,6 +88,7 @@ def selection_messages(question, metadata, definitions, correction=None, *, orig
                  "business_definitions": definitions, "previous_validation_error": correction,
                  "company_context": get_company_profile().public_context(),
                  "approved_entities": rule_payload(),
+                 "status_vocabularies": {k:v for k,v in STATUS_VOCABULARIES.items() if k.split(".")[0] in metadata and k.split(".")[1] in metadata[k.split(".")[0]]["columns"]},
                  "original_question": original_question or question, "advisory_intent": data_intent or {},
                  "previous_user_questions": previous_questions or [], "previous_clarification": previous_clarification,
                  "response_language": response_language, "confirmed_metrics": METRICS,
