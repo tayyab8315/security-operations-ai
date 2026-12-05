@@ -79,7 +79,9 @@ def check_business(settings):
 
 
 def app_state(conn,settings,mark,bootstrap):
-    db,user=conn.execute(text("SELECT current_database(), current_user")).one()
+    db,user,schemas=conn.execute(text("SELECT current_database(), current_user, current_schemas(false)")).one()
+    if list(schemas)!=["public"]:
+        raise ValueError("Pilot application schema search path must be public only")
     if db!=settings.app_db_name or user!=settings.app_db_user:
         raise ValueError("Unexpected application database principal")
     names=set(inspect(conn).get_table_names(schema="public"))

@@ -59,3 +59,7 @@ new-company chat. No business database mutations are performed here.
     PYTHONPATH=backend .venv/bin/python -m pytest backend/tests/test_explicit_column_grants.py backend/tests/test_company_preflight.py backend/tests/test_company_profile.py backend/tests/test_semantic_onboarding.py backend/tests/test_row_policy.py backend/tests/test_permissions.py backend/tests/test_sql_validator.py -q
 
 Startup binding regression: `PYTHONPATH=backend .venv/bin/python -m pytest backend/tests/test_company_binding.py -q`.
+
+## Subsequent increment
+
+A restricted admin-only generic pilot preparation and live binding workflow is now available; see [Generic company pilot runtime](company_pilot_runtime.md). This does not certify a new company for production.

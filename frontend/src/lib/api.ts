@@ -7,6 +7,7 @@ export interface CompanyContext {
   industry: string
   version: number
   assistant_title: string
+  runtime: string
   onboarding_enabled: boolean
 }
 export interface CompanyCandidate {

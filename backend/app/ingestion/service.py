@@ -159,7 +159,9 @@ def _ocr_blocks(doc_dir: Path, stored_path: Path, doc: Document) -> list[dict] |
     storage/ocr_cache/<sha256>/ (keyed by content hash, so the cache
     survives document re-ingestion and app-DB rebuilds)."""
     settings = get_settings()
-    cache_dir = settings.document_storage_root.parent / "ocr_cache" / doc.sha256
+    from app.company.registry import get_company_profile
+    cache_root = settings.document_storage_root if get_company_profile().runtime == "generic_pilot" else settings.document_storage_root.parent
+    cache_dir = cache_root / "ocr_cache" / doc.sha256
     if not ocr_mod.ocr_available():
         return None
     try:

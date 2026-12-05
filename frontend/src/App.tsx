@@ -40,7 +40,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <header className="topbar">
-        <span className="brand">{company.data?.assistant_title ?? "Company Assistant"}</span>
+        <span className="brand">{company.data?.assistant_title ?? "Company Assistant"}{company.data?.runtime === "generic_pilot" ? " · Evaluation pilot" : ""}</span>
         <nav aria-label="Main">
           {NAV.filter((n) => (!n.adminOnly || user.role === 'admin') && (n.key !== 'onboarding' || company.data?.onboarding_enabled)).map((n) => (
             <button

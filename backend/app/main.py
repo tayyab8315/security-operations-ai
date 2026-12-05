@@ -70,6 +70,8 @@ def create_app() -> FastAPI:
             get_checkpointer()
             log.info("checkpointer initialised at startup")
         except Exception as exc:  # noqa: BLE001
+            if get_company_profile().runtime == "generic_pilot":
+                raise RuntimeError("Pilot checkpointer initialization failed") from None
             log.warning(
                 "checkpointer startup init failed (%s); lazy init will retry "
                 "on first chat",

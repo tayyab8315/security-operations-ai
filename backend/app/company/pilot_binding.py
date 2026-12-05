@@ -6,6 +6,7 @@ of physical isolation; deployment files and environment are trusted input.
 from __future__ import annotations
 import hashlib
 import re
+from urllib.parse import urlsplit
 from pathlib import Path
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -39,6 +40,10 @@ def check_pilot_configuration(settings,profile):
     for name in ("business_db_name","business_db_user","app_db_name","app_db_user","redis_url","qdrant_url"):
         if getattr(settings,name)!=getattr(b,name):
             raise ValueError("Pilot deployment configuration mismatch: "+name)
+    for url, schemes in ((b.redis_url,{"redis","rediss"}),(b.qdrant_url,{"http","https"})):
+        parsed=urlsplit(url)
+        if parsed.scheme not in schemes or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise ValueError("Pilot service endpoint must be credential-free and dedicated")
     if settings.qdrant_documents_collection!=b.qdrant_collection:
         raise ValueError("Pilot vector collection mismatch")
     path=Path(b.document_storage_dir)
