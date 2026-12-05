@@ -3,6 +3,7 @@ import json
 
 from app.core.errors import AppError
 from app.workflows import intent
+from app.workflows.context import previous_user_questions
 from app.company.registry import get_company_profile
 
 FACTS = {
@@ -19,8 +20,7 @@ def respond(workflow, state):
     raw = state.get("raw_question") or state.get("resolved_question") or ""
     # No private result rows or assistant history; only bounded prior user turns.
     payload = {"original_question": raw, "resolved_question": state.get("resolved_question", raw),
-               "previous_user_questions": [m["text"][:1000] for m in (state.get("history") or [])[-8:]
-                                           if m.get("role") == "user"],
+               "previous_user_questions": previous_user_questions(state)[-4:],
                "route": route, "social_act_hint": act, "approved_facts": FACTS,
                "response_language": intent.language_name(language)}
     system = (

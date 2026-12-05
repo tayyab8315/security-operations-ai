@@ -283,6 +283,7 @@ class TextToSQLEngine:
         previous_questions: list[str] | None = None,
         response_language: str = "English",
         previous_clarification: str | None = None,
+        conversation_context: dict | None = None,
     ) -> QueryOutcome:
         self._llm_calls = 0
         self._prompt_tokens = 0
@@ -292,7 +293,8 @@ class TextToSQLEngine:
         original_question = original_question or question
         context = {"original_question": original_question, "data_intent": data_intent or {},
                    "previous_questions": previous_questions or [], "response_language": response_language,
-                   "previous_clarification": previous_clarification}
+                   "previous_clarification": previous_clarification,
+                   "conversation_context": conversation_context or {}}
         try:
             intent_metric = DataIntent.model_validate(data_intent or {}).simple_metric
         except ValueError:
@@ -320,7 +322,7 @@ class TextToSQLEngine:
                 extracted = decide(call=lambda prompt: self._call_llm(prompt, task="planning"),
                     messages=requirement_messages(question, original_question=original_question,
                         previous_questions=previous_questions or [], previous_clarification=previous_clarification,
-                        definitions=all_definitions),
+                        definitions=all_definitions, conversation_context=conversation_context),
                     model=Requirements, stage="semantic_requirements", check=check_registered_requirements)
                 requirements = extracted.value
                 requirement_status = "repaired" if extracted.repaired else "extracted"
@@ -606,7 +608,10 @@ class TextToSQLEngine:
                          "required entities, business filters, outer joins, anti-joins. Compare original question to normalized question; "
                          "reject meaning changes, missing or extra filters and unnecessary joins, even if SQL is valid. "
                          "Reject unconfirmed business meanings used as facts unless the user explicitly defines the requested condition. "
-                          "Use prior questions only for genuine references. Apply the approved business definitions exactly. "
+                          "Use conversation_context only for genuine references and clarification answers. "
+                         "Check the current utterance together with the relevant earlier request, resolved intent and explicit clarification. "
+                         "Historical results are not current facts or authorization. Do not discard inherited constraints or force unrelated context. "
+                         "Apply the approved business definitions exactly. "
                          "Explicitly check output projections: every requested field in requested order, no extra fields. "
                           "Check all required entity predicates in the scope where they actually affect results, "
                          "including each existence test and aggregate. Compare requested root population and zero/NULL defaults. "

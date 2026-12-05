@@ -1,0 +1,139 @@
+"""Native checkpoint integration with scripted model decisions (no live LLM).
+Tests assert the real graph transports context, preserves isolation, and
+retrieves again. They do not claim model follow-up accuracy.
+"""
+import json
+
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.text_to_sql.engine import QueryOutcome
+from app.workflows import graph
+from app.workflows.context import MAX_MESSAGES, prompt_context
+
+
+def body(value):
+    return {"choices":[{"message":{"content":value if isinstance(value,str) else json.dumps(value)}}]}
+
+
+class ScriptedGateway:
+    def __init__(self, decisions):
+        self.decisions=iter(decisions)
+        self.routing_inputs=[]
+        self.routing_calls=0
+
+    def chat(self,*,task,messages,**kwargs):
+        if task in ("routing","verification") and "Classify intent for the active company" in messages[0]["content"]:
+            data=json.loads(messages[-1]["content"])
+            self.routing_inputs.append(data)
+            self.routing_calls+=1
+            return body(next(self.decisions))
+        if task=="verification":
+            return body({"supported":True,"issues":[],"accepted":True})
+        return body("Verified response.")
+
+
+class Engine:
+    def __init__(self):
+        self.calls=[]
+    def ask(self,question,**kwargs):
+        self.calls.append((question,kwargs))
+        rows=[{"active_count":1,"former_count":1}] if len(self.calls)==1 else [{"name":"Example"}]
+        return QueryOutcome(status="ok",question=question,rows=rows,columns=list(rows[0]),
+                            summary="Verified result.",verification={"verified":True})
+
+
+def turn(w,question,conversation=1,role="admin",business_user_id=None,user=7):
+    return w.chat(user_id=user,user_email="fixture@example.test",role=role,
+                  business_user_id=business_user_id,conversation_id=conversation,message=question)
+
+
+def workflow(monkeypatch,decisions):
+    saver=InMemorySaver()
+    monkeypatch.setattr(graph,"get_checkpointer",lambda:saver)
+    gateway=ScriptedGateway(decisions)
+    engine=Engine()
+    return graph.ChatWorkflow(gateway=gateway,engine=engine),gateway,engine
+
+
+def db(question,relation="new",language="english",intent=None):
+    return dict(route="database",language=language,standalone_question=question,
+                context_relation=relation,is_follow_up=relation!="new",data_intent=intent)
+
+
+def test_native_messages_and_verified_result_across_workflow_instances(monkeypatch):
+    w,g,e=workflow(monkeypatch,[
+        db("Count working and former guards",intent={"operation":"count","entity":"guard","requested_filters":["working and former populations"]}),
+        db("List names of working and former guards","follow_up","roman_urdu",{"operation":"list","entity":"guard"}),
+    ])
+    assert turn(w,"Count working and former guards")["route"]=="database"
+    fresh=graph.ChatWorkflow(gateway=g,engine=e)
+    answer=turn(fresh,"mjy dono k name btao")
+    assert answer["route"]=="database"
+    ctx=g.routing_inputs[-1]["conversation_context"]
+    assert [m["role"] for m in ctx["recent_messages"]]==["user","assistant"]
+    assert ctx["last_verified_turn"]["result_sample"]==[{"active_count":1,"former_count":1}]
+    assert ctx["previous_turn"]["intent"]["operation"]=="count"
+    assert e.calls[-1][0]=="List names of working and former guards"
+    assert e.calls[-1][1]["original_question"]=="mjy dono k name btao"
+    assert e.calls[-1][1]["conversation_context"]["relation"]=="follow_up"
+    assert answer["data"]==[{"name":"Example"}]
+    assert g.routing_calls==2 and len(e.calls)==2
+
+
+def test_pending_clarification_preserves_original_operation(monkeypatch):
+    clarification=dict(route="clarification",language="roman_urdu",
+                       standalone_question="Count open shifts",context_relation="new",
+                       clarification_question="Which definition of open shifts?")
+    w,g,e=workflow(monkeypatch,[clarification,clarification,
+        db("Count shifts with no guard assignment","clarification_answer","roman_urdu")])
+    assert turn(w,"Total kitni open shifts hain?")["route"]=="clarification"
+    assert not e.calls
+    fresh=graph.ChatWorkflow(gateway=g,engine=e)
+    assert turn(fresh,"Jo kisi guard ko assign nahi hui")["route"]=="database"
+    pending=g.routing_inputs[-1]["conversation_context"]["pending_clarification"]
+    assert pending["original_question"]=="Total kitni open shifts hain?"
+    assert pending["resolved_question"]=="Count open shifts"
+    assert e.calls[-1][1]["conversation_context"]["pending_clarification"]==pending
+    assert e.calls[-1][1]["previous_clarification"]=="Which definition of open shifts?"
+    snapshot=fresh.graph().get_state({"configurable":{"thread_id":"conv-1"}}).values
+    assert snapshot["pending_clarification"]=={}
+    assert len(snapshot["messages"])==4
+
+
+def test_unrelated_topic_and_principal_change(monkeypatch):
+    w,g,e=workflow(monkeypatch,[db("Count records"),db("Count other records"),
+                                db("Count records"),db("Count records")])
+    turn(w,"Count records")
+    turn(w,"Count other records")
+    assert g.routing_inputs[-1]["conversation_context"]["last_verified_turn"]
+    assert e.calls[-1][1]["conversation_context"]=={}
+    turn(w,"Count records",role="guard",business_user_id=42)
+    assert not g.routing_inputs[-1]["conversation_context"]["recent_messages"]
+    assert g.routing_inputs[-1]["conversation_context"]["last_verified_turn"] is None
+    turn(w,"Count records",conversation=2)
+    assert not g.routing_inputs[-1]["conversation_context"]["recent_messages"]
+
+
+def test_history_is_bounded_with_native_remove_messages(monkeypatch):
+    w,g,e=workflow(monkeypatch,[db("Count records") for _ in range(11)])
+    for n in range(11):
+        turn(w,"Count records "+str(n))
+    state=w.graph().get_state({"configurable":{"thread_id":"conv-1"}}).values
+    assert len(state["messages"])==MAX_MESSAGES
+    assert prompt_context(state)["recent_messages"][0]["text"]=="Count records 3"
+
+
+def test_missing_context_never_executes_followup(monkeypatch):
+    w,g,e=workflow(monkeypatch,[db("List referenced records","follow_up")])
+    answer=turn(w,"Show names")
+    assert answer["route"]=="clarification"
+    assert not e.calls
+
+
+def test_legacy_unbound_history_not_reused(monkeypatch):
+    w,g,e=workflow(monkeypatch,[db("Count records")])
+    w.graph().update_state({"configurable":{"thread_id":"conv-1"}},
+                          {"history":[{"role":"assistant","text":"old unbound history"}]},as_node="persist")
+    turn(w,"Count records")
+    ctx=g.routing_inputs[-1]["conversation_context"]
+    assert not ctx["recent_messages"]

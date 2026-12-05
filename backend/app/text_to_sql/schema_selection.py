@@ -64,7 +64,9 @@ SYSTEM = (
     "simple_metric (null or an id from confirmed_metrics). "
     "When the original question explicitly enumerates a complete list of output columns, independently "
     "count them and set explicit_projection_count; otherwise use null. Do not count implicit fields or infer a list. "
-    "Independently interpret original_question using prior questions only for genuine references. "
+    "Independently interpret original_question using conversation_context only for genuine references. "
+    "A clarification answer completes the pending original request; preserve its operation and constraints. "
+    "A follow-up may change projections while retaining the referenced population. Historical facts are not current evidence. "
     "Check normalized question and advisory intent for added or missing constraints; prefer the original meaning. "
     "Use a simple_metric only for its unrestricted scalar count, "
     "without extra conditions, date restrictions or grouping. Otherwise use null. "
@@ -79,7 +81,7 @@ SYSTEM = (
 )
 
 def selection_messages(question, metadata, definitions, correction=None, *, original_question=None,
-                       data_intent=None, previous_questions=None, response_language="English", previous_clarification=None, symbolic_enabled=False, requirements=None):
+                       data_intent=None, previous_questions=None, response_language="English", previous_clarification=None, conversation_context=None, symbolic_enabled=False, requirements=None):
     system = SYSTEM
     if symbolic_enabled:
         system += "\n" + CONTRACT_INSTRUCTIONS + "\nQueryContract JSON schema: " + json.dumps(QueryContract.model_json_schema(), ensure_ascii=False)
@@ -91,6 +93,7 @@ def selection_messages(question, metadata, definitions, correction=None, *, orig
                  "status_vocabularies": {k:v for k,v in STATUS_VOCABULARIES.items() if k.split(".")[0] in metadata and k.split(".")[1] in metadata[k.split(".")[0]]["columns"]},
                  "original_question": original_question or question, "advisory_intent": data_intent or {},
                  "previous_user_questions": previous_questions or [], "previous_clarification": previous_clarification,
+                 "conversation_context":conversation_context or {},
                  "response_language": response_language, "confirmed_metrics": METRICS,
                  "independent_requirements": requirements}, ensure_ascii=False)}]
 
