@@ -102,16 +102,15 @@ def _aggregate_proved(node, scope, obligation, catalog):
 
 
 def physical_errors(requirements, root, scopes, catalog):
-    from app.text_to_sql.requirements import physical, _trace
+    from app.text_to_sql.requirements import physical, _projection_expression
     errors = []
     projections = root.expression.selects
     for item in requirements.physical_aggregates:
         if item.output_index >= len(projections):
             errors.append(f"physical_aggregate_unproved_{item.output_index + 1}")
             continue
-        nodes = [(node, owner) for node, owner in _trace(projections[item.output_index], root, scopes)
-                 if isinstance(node, (exp.Count, exp.Sum, exp.Avg, exp.Min, exp.Max))]
-        if not nodes or not all(_aggregate_proved(node, owner, item, catalog) for node,owner in nodes):
+        node, owner = _projection_expression(projections[item.output_index], root, scopes)
+        if not _aggregate_proved(node, owner, item, catalog):
             errors.append(f"physical_aggregate_unproved_{item.output_index + 1}")
     if requirements.physical_grouping:
         # Prove the exact explicit grouping dimensions, not arbitrary

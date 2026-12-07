@@ -104,3 +104,48 @@ The factory-pilot application table allowlist includes the metadata migration.
 
 Generic typed physical-table obligations, full lineage and grain proof, richer
 benchmark coverage and live accuracy verification remain future increments.
+
+
+## Increment 4: physical obligations and incremental schema review
+
+Ordinary tables no longer require a registered entity ID for a typed plain
+COUNT/SUM/AVG/MIN/MAX obligation or explicit physical grouping dimensions.
+The interpreter receives role-authorized column names and complete visible
+primary keys. The AST checker verifies the requested direct aggregate input,
+distinctness, non-multiplication for COUNT/SUM/AVG and exact physical GROUP BY
+dimensions. Composite distinct counts and keyless physical row counts are
+supported in these restricted shapes. Arithmetic across aggregates,
+conditional complex expressions, general CTE grain proof, distinct
+identities through arbitrary joins, and complete business-filter proof are
+not claimed. Independent semantic review remains required.
+
+To enable automatic schema checking before SQL requests, set
+SQL_SCHEMA_DRIFT_CHECK=true. Optional SQL_SCHEMA_DETAILED_DRIFT_CHECK=true
+also compares modeled column types/nullability, indexes and unique
+constraints. Verify the detailed comparison against the actual MariaDB
+driver/catalog representation before enabling it in production; the gate
+fails closed on differences. Successful checks are cached for 60 seconds.
+The detailed gate does not poll in the background or modify the database.
+
+Create a private, inactive candidate containing the live structural changes:
+
+```bash
+PYTHONPATH=backend python -m app.onboarding.schema_refresh
+```
+
+The command uses the configured read-only business connection and discovers
+metadata only. Added/changed tables and columns are reported, with no
+automatic authorization or activation. An operator must review sensitivity,
+catalog, grants, and business metadata before deployment of a changed catalog.
+
+After that review, incremental descriptive proposal generation can reuse
+unconfirmed descriptions only for unchanged visible schema specifications:
+
+```bash
+PYTHONPATH=backend python -m app.onboarding.table_intelligence --propose --allow-metadata-to-provider --previous-catalog OLD_CATALOG.json --previous-proposal OLD_PROPOSAL.json
+```
+
+Use the exact previous catalog and proposal of the same company. A previous
+scope mismatch requires fresh generation; a matching previous proposal is
+still unconfirmed, never automatically published. Live database tests and
+full all-table benchmark validation are separate gates.

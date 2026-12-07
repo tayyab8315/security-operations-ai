@@ -41,6 +41,7 @@ def test_measure_and_grain_do_not_accept_wrong_column_or_fanout():
     good = "SELECT kind,SUM(price) FROM widgets GROUP BY kind"
     assert not errs(r,good)
     assert errs(r,good.replace("SUM(price)","SUM(id)"))
+    assert errs(r,good.replace("SUM(price)","SUM(price)*2"))
     assert errs(r,good.replace("GROUP BY kind","GROUP BY id,kind"))
     bad = "SELECT w.kind,SUM(w.price) FROM widgets w JOIN parts p ON p.widget_id=w.id GROUP BY w.kind"
     assert errs(r,bad)
