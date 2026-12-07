@@ -492,6 +492,8 @@ class TextToSQLEngine:
         schema_reselected = False
         retry_trace = []
         avoided_review_calls = 0
+        seen_candidates = set()
+        duplicate_candidate_stopped = False
         for attempt in range(MAX_CORRECTIONS + 1):
             if diagnostic is not None:
                 diagnostic.update(stage=failure_stage, codes=list(failure_codes))
@@ -601,6 +603,19 @@ class TextToSQLEngine:
                 )
                 continue
 
+            # Exact SQL plus scope and contract, not fuzzy matching. A changed
+            # contract or selected schema may legitimately reconsider a query.
+            candidate_key = (sql, tuple(sorted(view)), json.dumps(requirement_payload, sort_keys=True))
+            if candidate_key in seen_candidates and not pending:
+                duplicate_candidate_stopped = True
+                outcome.status = "error"
+                outcome.error = "The model repeated an unsuccessful SQL candidate; query not executed."
+                failure_stage = retry_trace[-1]["stage"] if retry_trace else "generation"
+                failure_codes = list(dict.fromkeys((retry_trace[-1]["codes"] if retry_trace else []) + ["duplicate_sql_candidate"]))
+                if failure_stage == "semantic_review":
+                    avoided_review_calls += 1
+                break
+            seen_candidates.add(candidate_key)
             failure_stage = "sql_validation"
             validation = validate_sql(sql, role, self.catalog)
             if not validation.ok:
@@ -644,10 +659,13 @@ class TextToSQLEngine:
                     (["filtered_left_join_measure_unproved"] if "filtered_left_join_measure_unproved" in rule_errors else [])))
                 correction = "; ".join(rule_errors).replace("filtered_left_join_measure_unproved", "A bare SUM/AVG on the child is not restricted by a filtered LEFT JOIN parent lookup. Use a conditional measure, a filtered subquery, or isolate independent aggregates.")
                 continue
-            if plan.tables and set(t.casefold() for t in plan.tables) != set(validation.tables):
-                failure_codes = ["plan_table_mismatch"]
-                correction = "plan tables must exactly match physical SQL tables"
-                continue
+            # Table declarations are advisory. Actual AST validation and
+            # selected-schema checks above, and row scope below, are authoritative.
+            if set(t.casefold() for t in plan.tables) != set(validation.tables):
+                plan = plan.model_copy(update={"tables": sorted(validation.tables)})
+                outcome.plan = plan.model_dump()
+                if diagnostic is not None:
+                    diagnostic["plan_tables_reconciled"] = True
 
             # Guard row-scope: enforced on the validated AST, never in prompts alone.
             policies = scope_columns(get_company_profile(), role)
@@ -673,6 +691,10 @@ class TextToSQLEngine:
                     "Do not drop genuine entity eligibility, date, existence, distinctness or percentage requirements to force success. "
                     "Use null simple_metric unless the confirmed metric is locked. "
                     "For non-entity measurements, use instructions rather than invent an entity ID. "
+                    "Correct the specific failed obligations: select the actual counted entity, distinguish conditional and plain counts, "
+                    "and do not assign a projection index to an intermediate calculation. If a self-join role or derived calculation cannot be represented, "
+                    "retain the exact intent in instructions instead of inventing an unsupported typed obligation. "
+                    "Never remove an independently proven obligation. "
                     "The replacement will be checked again; if unprovable, the query will not execute. "
                     "Replacement JSON schema: " + json.dumps(Requirements.model_json_schema(),ensure_ascii=False)
                 )
@@ -703,6 +725,8 @@ class TextToSQLEngine:
                          "Never add a related table status filter without explicit user request or an approved business definition. "
                          "For a filtered SUM on a related dimension, require its filter to govern the summed rows, not merely a later nullable lookup. "
                          "Accept equivalent conditional aggregates and aliases; reject uncertainty. "
+                         "AVG(column) already ignores NULL values in MariaDB. Do not demand an explicit IS NOT NULL in the average's input solely for that behavior. "
+                         "A count of a related population is not a count of the grouping dimension. Distinguish projected measures from calculations only used in a filter. "
                          'Return JSON {"accepted": true or false, "reason": "short explanation"}.'
                          + review_context},
                         {"role": "user", "content": json.dumps({"question": question, "sql": sql,
@@ -851,6 +875,7 @@ class TextToSQLEngine:
                                          "attempts": outcome.attempts, "symbolic_status": symbolic_reason})
         outcome.verification.update({"retry_trace": retry_trace, "schema_reselected": schema_reselected,
                                      "duplicate_negative_review_calls_avoided": avoided_review_calls,
+                                     "duplicate_candidate_stopped": duplicate_candidate_stopped,
                                      "requirement_extraction_codes": extraction_codes,
                                      "llm_task_usage": self._task_usage})
         outcome.usage = {

@@ -125,6 +125,9 @@ SYSTEM = (
     "Use component=numerator or denominator for counts in a percentage or ratio; use whole for ordinary counts. "
     "Distinct dates or other attribute values are not counts of the owning entity: leave them in instructions. "
     "Counting events or assignments belonging to an entity is not counting that entity. "
+    "For a grouped report, entity_population describes the group members; entity_counts describes the measured records, not the grouping dimension. "
+    "For example, a count of orders per customer measures orders, not customers. "
+    "Use the registered entity with the correct inherited eligibility; check its filters and unrestricted_columns. "
     "A list of entities is NOT a count. A count of sites or shifts associated with a person is NOT a person count. "
     "Do not add a row_filter count for simple eligibility predicates, EXISTS, or NOT EXISTS. "
     "A row_filter count is only for an actual numeric comparison involving a count of that entity. "
@@ -136,6 +139,9 @@ SYSTEM = (
     "entity_existence: use for explicit presence/absence of an approved eligible entity related to the returned rows, "
     "with negated=true for absence. Not for an event related to a root entity unless the event itself is registered. "
     "Ordinary physical-table questions are supported even without a registered business entity. Use the authorized catalog to distinguish physical rows, attributes and registered business entities. Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
+    "Never duplicate a conditional entity count as an unconditional physical count. "
+    "Intermediate aggregates in a filter or formula are not projected outputs; describe them in instructions. AVG ignores NULL inputs intrinsically. "
+    "For self-joins, omit physical predicates/grouping that cannot distinguish the two table roles; retain their exact meaning in instructions. "
     "For ordinary physical-table measures not represented by an approved entity, physical_aggregates can describe an explicitly requested plain COUNT, SUM, AVG, MIN or MAX output: exact authorized table, ordered column list (empty only for COUNT of physical rows), distinct and zero-based output index. Do not use for ratios, arithmetic across measures, or ambiguous lineage. Keep the full business conditions in instructions. Do not substitute physical requirements for approved entity semantics. "
     "physical_predicates: explicit AND-connected root WHERE conditions on exact authorized physical columns, only when the original intent clearly specifies that literal and operator. Use [] for conditions inside aggregate expressions, ON, OR, subqueries, relative dates, implicit status meanings or ambiguous scope. Do not guess values. Do not use them to replace registered business rules. "
     "physical_existence: explicit direct related-table presence/absence for unregistered physical entities; root_table and related_table must have a declared FK, and negated is true for absence. Use [] for self joins, indirect paths, ambiguous roots or business eligibility beyond plain related record existence; retain all such constraints in instructions. "
@@ -167,7 +173,7 @@ def requirement_messages(question, *, original_question, previous_questions, pre
                 "approved_entities": rule_payload(entity_rules),
                 "authorized_catalog": authorized_catalog or {},
                 "business_definitions": definitions or [],
-            }, ensure_ascii=False)}]
+            }, ensure_ascii=False, separators=(",", ":"))}]
 
 
 def projection_count(requirements):
