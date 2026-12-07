@@ -74,3 +74,14 @@ def test_complete_unique_constraint_not_single_column_hint():
         return at_most_one(list(traverse_scope(qualified_tree(s,cat)))[-1],"p",cat)
     assert not proof(sql)
     assert proof(sql+" AND d.year=p.year")
+
+
+def test_derived_join_checks_complete_traceable_physical_relationship():
+    from app.text_to_sql.correctness import join_errors
+    cat=fixture()
+    good=("WITH totals AS (SELECT parent_id,SUM(amount) n FROM left_items GROUP BY parent_id) "
+          "SELECT p.id,t.n FROM parents p LEFT JOIN totals t ON p.id=t.parent_id")
+    assert not join_errors(qualified_tree(good,cat),cat)
+    bad=("WITH totals AS (SELECT id,SUM(amount) n FROM left_items GROUP BY id) "
+         "SELECT p.id,t.n FROM parents p LEFT JOIN totals t ON p.id=t.id")
+    assert join_errors(qualified_tree(bad,cat),cat)

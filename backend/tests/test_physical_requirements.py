@@ -102,3 +102,11 @@ def test_repaired_physical_obligation_must_be_authorized():
     with pytest.raises(ValueError):
         validate_reviewed_repair(review,None,"SELECT id FROM widgets WHERE price>0",catalog(),
                                 authorized_catalog={"widgets":{"columns":["id"]}})
+
+
+def test_plain_count_does_not_prove_conditional_count():
+    r=requirements(physical_aggregates=[measure("widgets","count",["id"])])
+    assert not errs(r,"SELECT COUNT(id) FROM widgets")
+    assert errs(r,"SELECT COUNT(CASE WHEN price>10 THEN id END) FROM widgets")
+    rows=requirements(physical_aggregates=[measure("widgets","count",[])])
+    assert errs(rows,"SELECT COUNT(CASE WHEN price>10 THEN id END) FROM widgets")

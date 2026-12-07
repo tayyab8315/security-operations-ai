@@ -115,7 +115,9 @@ def _aggregate_proved(node, scope, obligation, catalog):
     if distinct:
         columns = list(operand.expressions)
     elif isinstance(node, exp.Count):
-        value, _, _ = _count_operand(node)
+        value, _, conditions = _count_operand(node)
+        if conditions:
+            return False  # A filtered count is not a plain physical measure.
         columns = [value]
     else:
         columns = [operand]

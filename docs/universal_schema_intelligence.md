@@ -364,3 +364,22 @@ coverage and scope binding. Synthetic fixture descriptions are never
 published, shipped as business metadata, or interpreted as live AI accuracy.
 Plain direct existence proofs reject extra child restrictions: absence of
 a filtered subset does not imply absence of all related records.
+
+
+### SQL boundary and derived relationship audit
+
+Reject MySQL/MariaDB executable comment markers and optimizer hints before
+parsing, as well as session variables, assignment expressions, locking
+reads and additional stateful/session functions. Special comment markers
+are conservatively forbidden even inside string literals. Ordinary comments
+remain supported. Read-only database grants and session enforcement remain
+independent controls. This is not a formal security proof of every server
+extension or stored function.
+
+Plain physical COUNT obligations no longer treat a conditional COUNT(CASE)
+as an unconditional count. Traceable derived join columns must match a
+complete declared physical relationship; joins on expressions whose physical
+origins cannot be resolved still need independent semantic review. The
+parent-aggregate check now uses declared complete unique keys rather than
+column KEY flags. These checks cover supported shapes, not arbitrary SQL
+equivalence.

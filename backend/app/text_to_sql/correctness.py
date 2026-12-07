@@ -74,9 +74,24 @@ def join_errors(tree, catalog):
                     matches |= any(required <= pairs for required in
                                    key_pairs(catalog, physical[left], physical[right]))
                 else:
-                    # Existing scope validation verifies columns. Do not claim
-                    # that this fallback verifies the derived relationship.
-                    matches |= bool(pairs)
+                    from app.text_to_sql.grain import projection_origin
+                    # If both sides trace to physical columns, demand a
+                    # complete declared relationship. Unknown expressions
+                    # remain advisory-review cases, not proven relationships.
+                    origins = {}
+                    unresolved = False
+                    for a,b in pairs:
+                        x = projection_origin(exp.column(a,table=left),scope)
+                        y = projection_origin(exp.column(b,table=right),scope)
+                        if x is None or y is None:
+                            unresolved = True
+                            continue
+                        origins.setdefault((x[0],y[0]),set()).add((x[1],y[1]))
+                    if origins:
+                        matches |= any(required <= actual for (t,u),actual in origins.items()
+                                       for required in key_pairs(catalog,t,u))
+                    elif unresolved:
+                        matches |= bool(pairs)
             if not matches:
                 errors.append(f"JOIN for {right} lacks a complete declared key relationship or derived-source equality")
             prior.add(right)
@@ -237,9 +252,7 @@ def fanout_errors(tree, catalog):
             for group in info.foreign_key_groups or [[fk] for fk in info.foreign_keys]:
                 cols = {fk["column"] for fk in group}
                 unique = bool(info.primary_key) and set(info.primary_key) <= cols
-                unique |= len(cols) == 1 and any(
-                    c.name in cols and c.key == "UNI" for c in info.columns
-                )
+                unique |= any(set(key) <= cols for key in info.unique_keys)
                 if unique:
                     continue
                 for parent, parent_name in physical.items():
