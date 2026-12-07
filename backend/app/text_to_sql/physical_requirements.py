@@ -198,7 +198,11 @@ def _matches_predicate(node, alias, item):
     if item.operator in ("is_null","not_null"):
         if item.operator=="not_null":
             if not isinstance(node,exp.Not):
-                return False
+                # SQL three-valued logic: a mandatory ordinary comparison
+                # cannot be true with a NULL operand. No OR or null-safe equality.
+                comparisons = (exp.EQ,exp.NEQ,exp.GT,exp.GTE,exp.LT,exp.LTE)
+                return isinstance(node,comparisons) and (
+                    column(node.this) or column(node.expression))
             node=node.this
         return isinstance(node,exp.Is) and column(node.this) and isinstance(node.expression,exp.Null)
     kinds={"eq":exp.EQ,"ne":exp.NEQ,"gt":exp.GT,"gte":exp.GTE,"lt":exp.LT,"lte":exp.LTE}

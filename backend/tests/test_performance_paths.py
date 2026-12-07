@@ -18,3 +18,22 @@ def test_verified_scalar_and_empty_response_without_model():
     assert verified_database_response({**db,"verification":{"verified":True}},"english") is None
     assert verified_database_response({**db,"rows":[{"count":"0"}]},"english") is None
     assert verified_database_response(db,"spanish") is None
+
+
+def test_turn_budget_nested_and_restored(monkeypatch):
+    import pytest
+    from app.llm import budget
+    clock=[100.]
+    monkeypatch.setattr(budget,"monotonic",lambda:clock[0])
+    assert budget.remaining_seconds() is None
+    with budget.turn_budget(10):
+        clock[0]=103.
+        assert budget.bounded_timeout(60)==7.
+        with budget.turn_budget(20):
+            assert budget.remaining_seconds()==7.
+            with pytest.raises(budget.TurnBudgetExceeded):
+                budget.check_retry_delay(7.)
+        clock[0]=110.
+        with pytest.raises(budget.TurnBudgetExceeded):
+            budget.remaining_seconds()
+    assert budget.remaining_seconds() is None

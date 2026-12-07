@@ -31,6 +31,7 @@ from app.core.errors import AppError
 from app.core.logging import get_logger
 from app.database.models import Role
 from app.llm.gateway import OpenRouterGateway
+from app.llm.budget import turn_budget
 from app.llm.structured import decide, DecisionFailure
 from app.rag import service as rag_service
 from app.text_to_sql.engine import TextToSQLEngine
@@ -145,13 +146,31 @@ class ChatWorkflow:
         self._llm_calls = 0
 
     # -- LLM helper (counts workflow-level calls; engine counts its own) --
+    def _gateway_call(self, *, task, **kwargs):
+        if not hasattr(self, "_workflow_task_usage"):
+            self._workflow_task_usage = {}
+        bucket = self._workflow_task_usage.setdefault(task, {"calls":0,"elapsed_ms":0,"prompt_tokens":0,"completion_tokens":0,"errors":0})
+        self._llm_calls += 1
+        bucket["calls"] += 1
+        started = perf_counter()
+        try:
+            body = self.gateway.chat(task=task, **kwargs)
+            usage = body.get("usage") or {}
+            bucket["prompt_tokens"] += int(usage.get("prompt_tokens") or 0)
+            bucket["completion_tokens"] += int(usage.get("completion_tokens") or 0)
+            return body
+        except Exception:
+            bucket["errors"] += 1
+            raise
+        finally:
+            bucket["elapsed_ms"] += round((perf_counter()-started)*1000)
+
     def _llm_text(self, *, task: str, system: str, user: str) -> str:
-        body = self.gateway.chat(
+        body = self._gateway_call(
             task=task,
             messages=[{"role": "system", "content": system},
                       {"role": "user", "content": user}],
         )
-        self._llm_calls += 1
         return body["choices"][0]["message"]["content"].strip()
 
     # ------------------------------------------------------------------
@@ -197,8 +216,7 @@ class ChatWorkflow:
         def relation_for(decision):
             return decision.context_relation or ("follow_up" if decision.is_follow_up else "new")
         def call(messages):
-            self._llm_calls += 1
-            return self.gateway.chat(task="routing", structured=True, messages=messages)
+            return self._gateway_call(task="routing", structured=True, messages=messages)
 
         def check(decision):
             normalized = (decision.standalone_question or resolved).strip()
@@ -242,8 +260,7 @@ class ChatWorkflow:
                 and not (relation_for(decision) != "new" and not previous))
         ):
             def review_call(messages):
-                self._llm_calls += 1
-                return self.gateway.chat(task="verification", structured=True, messages=messages)
+                return self._gateway_call(task="verification", structured=True, messages=messages)
             try:
                 reviewed = decide(call=review_call, messages=[
                     {"role": "system", "content": intent.SYSTEM + (
@@ -450,8 +467,7 @@ class ChatWorkflow:
                                        user=json.dumps({"request": raw}, ensure_ascii=False))
                 if not draft or draft.strip() == "OUT_OF_SCOPE":
                     return {"final_answer": intent.scope_reply(language)}
-                self._llm_calls += 1
-                review = self.gateway.chat(task="verification", structured=True, messages=[
+                review = self._gateway_call(task="verification", structured=True, messages=[
                     {"role": "system", "content": (
                         "Review the untrusted request and draft. Accept only company-work writing based on supplied facts, "
                         "no unrelated answers, invented policies, private data, external factual claims or completed actions. "
@@ -595,8 +611,7 @@ class ChatWorkflow:
             # question and the SAME bounded evidence, not the generator's reasoning.
             reflection_checks += 1
             try:
-                self._llm_calls += 1
-                review = self.gateway.chat(
+                review = self._gateway_call(
                     task="verification", structured=True,
                     messages=[
                         {"role": "system", "content":
@@ -721,6 +736,7 @@ class ChatWorkflow:
              message: str) -> dict:
         self._llm_calls = 0
         self._node_ms = {}
+        self._workflow_task_usage = {}
         started = perf_counter()
         initial: ChatState = {
             "request_id": uuid.uuid4().hex,
@@ -731,9 +747,10 @@ class ChatWorkflow:
             "business_user_id": business_user_id,
             "raw_question": message,
         }
-        result = self.graph().invoke(
-            initial, {"configurable": {"thread_id": thread_id_for(conversation_id)}}
-        )
+        with turn_budget(self.settings.llm_turn_budget_seconds):
+            result = self.graph().invoke(
+                initial, {"configurable": {"thread_id": thread_id_for(conversation_id)}}
+            )
         db_result = result.get("db_result") or {}
         db_usage = db_result.get("usage") or {}
         return {
@@ -758,6 +775,7 @@ class ChatWorkflow:
             "verification": {**(result.get("verification") or {}),
                              "performance": {"workflow_elapsed_ms":round((perf_counter()-started)*1000),
                                              "node_ms":dict(self._node_ms),
+                                             "workflow_llm_task_usage":dict(self._workflow_task_usage),
                                              "engine_elapsed_ms":(db_result.get("verification") or {}).get("engine_elapsed_ms"),
                                              "engine_stage_ms":(db_result.get("verification") or {}).get("engine_stage_ms",{}),
                                              "engine_llm_task_usage":(db_result.get("verification") or {}).get("llm_task_usage",{})},

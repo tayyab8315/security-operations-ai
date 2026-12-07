@@ -30,6 +30,7 @@ from app.core.errors import AppError
 from app.database.models import Role
 from app.execution.service import execute_sql
 from app.llm.gateway import OpenRouterGateway
+from app.llm.budget import turn_budget, remaining_seconds, TurnBudgetExceeded
 from app.llm.structured import decide, DecisionFailure, validation_codes
 from app.schema_catalog.service import Catalog, load_catalog
 from app.semantic_layer.definitions import (
@@ -291,7 +292,8 @@ class TextToSQLEngine:
     def ask(self, question: str, **kwargs) -> QueryOutcome:
         started = perf_counter()
         self._stage_ms = {}
-        outcome = self._ask(question, **kwargs)
+        with turn_budget(self.settings.llm_turn_budget_seconds):
+            outcome = self._ask(question, **kwargs)
         outcome.verification["engine_elapsed_ms"] = round((perf_counter()-started)*1000)
         outcome.verification["engine_stage_ms"] = dict(self._stage_ms)
         outcome.verification["llm_task_usage"] = self._task_usage
@@ -844,7 +846,15 @@ class TextToSQLEngine:
             failure_stage = "execution"
             stage_started = perf_counter()
             try:
-                result = execute_sql(sql)
+                remaining = remaining_seconds()
+                if remaining is not None and remaining < 10:
+                    result = execute_sql(sql, timeout_ms=max(1, int(remaining*1000)))
+                else:
+                    result = execute_sql(sql)
+            except TurnBudgetExceeded:
+                outcome.error = "Request processing budget exhausted before SQL execution."
+                failure_codes = ["turn_budget_exhausted"]
+                break
             except Exception as exc:  # noqa: BLE001
                 failure_codes = ["execution_failed"]
                 correction = _sanitize_error(f"execution error: {type(exc).__name__}: {exc}")
