@@ -34,3 +34,28 @@ def test_grouped_derived_dimension_traces_physical_column():
         physical_grouping={"dimensions":[{"table":"parents","column":"id"}]})
     sql = "WITH x AS (SELECT id AS ident FROM parents) SELECT ident,COUNT(*) FROM x GROUP BY ident"
     assert not semantic_requirement_errors(r,sql,cat,entity_rules={})
+
+
+def test_independent_nonempty_fixture_exposes_sibling_fanout():
+    import sqlite3
+    from app.execution.service import ExecutionResult
+    from app.text_to_sql.grain import result_grain_errors
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+          CREATE TABLE parents(id INTEGER PRIMARY KEY);
+          CREATE TABLE left_items(id INTEGER PRIMARY KEY,parent_id INTEGER,amount INTEGER);
+          CREATE TABLE right_items(id INTEGER PRIMARY KEY,parent_id INTEGER,amount INTEGER);
+          INSERT INTO parents VALUES(1),(2);
+          INSERT INTO left_items VALUES(1,1,5),(2,1,7);
+          INSERT INTO right_items VALUES(1,1,9),(2,1,10),(3,1,11);
+        """)
+        bad = "SELECT p.id,SUM(l.amount),COUNT(r.id) FROM parents p LEFT JOIN left_items l ON l.parent_id=p.id LEFT JOIN right_items r ON r.parent_id=p.id GROUP BY p.id"
+        good = ("WITH l AS (SELECT parent_id,SUM(amount) n FROM left_items GROUP BY parent_id), "
+                "r AS (SELECT parent_id,COUNT(*) n FROM right_items GROUP BY parent_id) "
+                "SELECT p.id,l.n,COALESCE(r.n,0) FROM parents p LEFT JOIN l ON l.parent_id=p.id LEFT JOIN r ON r.parent_id=p.id ORDER BY p.id")
+        assert db.execute(bad).fetchall() == [(1,36,6),(2,None,0)]
+        assert db.execute(good).fetchall() == [(1,12,3),(2,None,0)]
+    result = ExecutionResult(columns=["id","n"],rows=[{"id":1,"n":5},{"id":1,"n":7}])
+    assert result_grain_errors(result,[0])
+    assert not result_grain_errors(result,[0,1])
+    assert not result_grain_errors(result,[])

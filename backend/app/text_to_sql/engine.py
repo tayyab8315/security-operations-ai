@@ -754,6 +754,13 @@ class TextToSQLEngine:
 
             failure_stage = "result_verification"
             verification = self._verify(plan, sql, result)
+            from app.text_to_sql.grain import result_grain_errors
+            grain_errors = result_grain_errors(result, requirements.unique_output_indices if requirements else [])
+            if grain_errors:
+                verification["verified"] = False
+                verification["checks"].extend(grain_errors)
+                failure_codes = ["output_grain_unproved"]
+            verification["output_grain_check"] = "failed" if grain_errors else ("no_duplicate_keys_observed" if requirements and requirements.unique_output_indices and result.rows else "not_assessed")
             verification.update({"tables": validation.tables, "model": self._model_used,
                 "attempts": outcome.attempts, "semantic_review": review_status,
                 "approved_query": None, "schema_selection": "semantic_catalog",
@@ -764,7 +771,7 @@ class TextToSQLEngine:
                 "semantic_obligation_check": "passed" if requirements is not None else "disabled",
                 "explicit_projection_count": projection_count,
                 "aggregate_lineage_check": "direct_filtered_left_join_counts_and_measures",
-                "result_check": "shape_and_truncation",
+                "result_check": "shape_truncation_and_explicit_output_grain",
                 "access_and_declared_joins_checked": True})
             if not verification["verified"]:
                 correction = _sanitize_error("; ".join(verification["checks"]))

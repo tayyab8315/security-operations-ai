@@ -208,3 +208,9 @@ headline score is not a business-only score when this flag is enabled).
 Use varied fixtures with nonempty, NULL and unequal populations; these
 generated cases are not a substitute for independently reviewed business
 semantics. No actual live model run or result accuracy is asserted.
+
+Explicit projected row-key tuples can additionally be checked against returned
+rows for duplicate keys. Empty results do not establish grain, and observed
+uniqueness does not prove all expected rows were returned. The live benchmark
+CLI reports first-attempt accuracy by category in addition to the overall
+score. A nonempty independent fixture demonstrates sibling fanout errors.

@@ -55,6 +55,17 @@ def summarize(report):
     first=[c["attempts"][0] for c in report["cases"] if c["attempts"]]
     passed=sum(r.get("status")=="passed" for r in first)
     failed=sum(r.get("status")=="failed" for r in first)
+    categories = {}
+    for case in report["cases"]:
+        category = case.get("category", "uncategorized")
+        bucket = categories.setdefault(category, {"total":0,"completed":0,"passed":0})
+        bucket["total"] += 1
+        if case["attempts"]:
+            bucket["completed"] += 1
+            bucket["passed"] += int(case["attempts"][0].get("status")=="passed")
+    for bucket in categories.values():
+        bucket["full_suite_first_attempt_accuracy"] = round(100*bucket["passed"]/bucket["total"],4)
+    report["category_scores"] = categories
     report.update(exported_at=now(),total=len(report["cases"]),completed=len(first),
         passed=passed,failed=failed,excluded=len(first)-passed-failed,
         full_suite_first_attempt_accuracy=round(100*passed/len(report["cases"]),4))

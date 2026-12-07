@@ -76,6 +76,7 @@ class Requirements(BaseModel):
     entity_existence: list[EntityExistence] = Field(default_factory=list, max_length=24)
     physical_aggregates: list[PhysicalAggregate] = Field(default_factory=list, max_length=24)
     physical_grouping: PhysicalGrouping | None = None
+    unique_output_indices: list[int] = Field(default_factory=list, max_length=20)
     # Compatibility input, normalized to the same generic checks.
     guard_counts: list[GuardCount] = Field(default_factory=list, max_length=24)
     guard_population: Literal["any", "employed", "former"] | None = None
@@ -91,7 +92,9 @@ class Requirements(BaseModel):
     def check_indices(self):
         if self.outputs is not None and (not self.outputs or any(not x.strip() for x in self.outputs)):
             raise ValueError("Explicit output list cannot be empty")
-        indices = self.percentage_outputs + [x.output_index for x in [*self.guard_counts, *self.entity_counts, *self.physical_aggregates] if x.output_index is not None]
+        if len(set(self.unique_output_indices)) != len(self.unique_output_indices):
+            raise ValueError("Duplicate output grain indices")
+        indices = self.unique_output_indices + self.percentage_outputs + [x.output_index for x in [*self.guard_counts, *self.entity_counts, *self.physical_aggregates] if x.output_index is not None]
         if any(i < 0 or i > 99 or (self.outputs is not None and i >= len(self.outputs)) for i in indices):
             raise ValueError("Output obligation index outside projection")
         if self.simple_metric is not None and self.outputs is not None and len(self.outputs) != 1:
@@ -132,6 +135,7 @@ SYSTEM = (
     "with negated=true for absence. Not for an event related to a root entity unless the event itself is registered. "
     "Ordinary physical-table questions are supported even without a registered business entity. Use the authorized catalog to distinguish physical rows, attributes and registered business entities. Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
     "For ordinary physical-table measures not represented by an approved entity, physical_aggregates can describe an explicitly requested plain COUNT, SUM, AVG, MIN or MAX output: exact authorized table, ordered column list (empty only for COUNT of physical rows), distinct and zero-based output index. Do not use for ratios, arithmetic across measures, or ambiguous lineage. Keep the full business conditions in instructions. Do not substitute physical requirements for approved entity semantics. "
+    "unique_output_indices: zero-based output columns jointly identifying one requested result row, only when explicitly requested and all identifying fields are projected. Use [] otherwise; do not infer uniqueness from names or measures. This checks returned row duplicates, not completeness. "
     "physical_grouping describes an explicit GROUP BY of exact physical table columns only; use null for derived expressions, implicit grain, or uncertain grouping. "
     "For absence of a related record, use the record entity, not a positively related owner entity, when the record is registered. "
     "When the same table is used in multiple roles, describe the returned/grouped population rather than the joined measurement. "
@@ -739,6 +743,8 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
     if revised.simple_metric!=locked_metric:
         raise ValueError("Confirmed metric cannot change in review")
     if previous is not None:
+        if previous.unique_output_indices and previous.unique_output_indices != revised.unique_output_indices:
+            raise ValueError("Explicit output grain cannot be discarded or changed during pre-execution repair")
         if previous.outputs is not None and revised.outputs is None:
             raise ValueError("Explicit output contract cannot be discarded")
         # Preserve every individually proven obligation; an unrelated
@@ -761,7 +767,7 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
                 raise ValueError("Previously proven output shape changed")
     if not (revised.outputs or revised.entity_counts or revised.entity_population or revised.entity_existence
             or revised.guard_counts or revised.guard_population or revised.percentage_outputs or revised.instructions
-            or revised.physical_aggregates or revised.physical_grouping):
+            or revised.physical_aggregates or revised.physical_grouping or revised.unique_output_indices):
         raise ValueError("Empty replacement contract")
     if semantic_requirement_errors(revised,sql,catalog):
         raise ValueError("Replacement requirements still unproved")

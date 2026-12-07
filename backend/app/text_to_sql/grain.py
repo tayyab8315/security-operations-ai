@@ -170,3 +170,22 @@ def sibling_fanout_errors(tree,catalog):
             if col and col[0] in multiplied:
                 errors.append("sibling child aggregate may be multiplied; preaggregate independent measures")
     return list(dict.fromkeys(errors))
+
+
+def result_grain_errors(result, indices):
+    """Detect duplicate explicit output keys without claiming completeness."""
+    if not indices:
+        return []
+    if any(i < 0 or i >= len(result.columns) for i in indices):
+        return ["Explicit output grain columns are missing"]
+    import json
+    seen = set()
+    for row in result.rows:
+        try:
+            key = json.dumps([row[result.columns[i]] for i in indices], ensure_ascii=False, sort_keys=True)
+        except (TypeError, KeyError, ValueError):
+            return ["Explicit output grain could not be compared"]
+        if key in seen:
+            return ["Duplicate rows at the requested output grain; preaggregate or correct JOIN cardinality"]
+        seen.add(key)
+    return []
