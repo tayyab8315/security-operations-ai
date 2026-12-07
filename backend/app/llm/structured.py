@@ -31,7 +31,16 @@ class DecisionFailure(Exception):
         self.codes = codes
 
 
+class DecisionValidationError(ValueError):
+    """Explicit application validation feedback, not raw exception content."""
+    def __init__(self, *codes):
+        self.codes = tuple(code for code in codes if re.fullmatch(r"[a-zA-Z0-9_]{1,120}", code))[:12]
+        super().__init__("Structured decision failed validation")
+
+
 def validation_codes(exc):
+    if isinstance(exc, DecisionValidationError):
+        return exc.codes or ("decision_validation_failed",)
     if isinstance(exc, ValidationError):
         # Pydantic input/ctx/loc may contain user values or arbitrary keys.
         return tuple(sorted({err["type"] for err in exc.errors(

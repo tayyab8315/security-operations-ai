@@ -144,3 +144,24 @@ def test_explicit_root_filter_contextualizes_registered_entity():
     assert errs(unrestricted,sql)
     nested=sql.replace("COUNT(user_id)","(SELECT COUNT(*) FROM users WHERE status=1)")
     assert errs(r,nested)
+
+
+def test_reconciliation_retry_gets_specific_proof_feedback():
+    import json
+    from app.text_to_sql.recovery import reconcile_requirements
+    old = req("employee")
+    sql = "SELECT user_id FROM users WHERE status=1"
+    replies = iter([req("former_employee"),req("active_employee")])
+    prompts=[]
+    def call(messages):
+        prompts.append(messages)
+        reply=dict(accepted=True,requirements_conflict=True,correction_reason="Correct the employment scope",
+                   revised_requirements=next(replies).model_dump())
+        return {"choices":[{"message":{"content":json.dumps(reply)}}]}
+    result,_=reconcile_requirements(call=call, question="List employed users",context={},sql=sql,
+        schema="users(user_id,status)",definitions=[],previous=old,codes=["entity_population_unproved"],
+        catalog=load_catalog(),locked_metric=None)
+    assert result.entity_population=="active_employee"
+    assert len(prompts)==2
+    assert "replacement_contract_unproved" in prompts[1][0]["content"]
+    assert "entity_population_unproved" in prompts[1][0]["content"]

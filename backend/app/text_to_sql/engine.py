@@ -778,7 +778,8 @@ class TextToSQLEngine:
                     try:
                         revised = validate_reviewed_repair(review, requirements, sql, self.catalog,
                                                            locked_metric=locked_metric, authorized_catalog=metadata)
-                    except (ValueError,TypeError,KeyError,AttributeError):
+                    except (ValueError,TypeError,KeyError,AttributeError) as repair_error:
+                        repair_codes = list(validation_codes(repair_error))
                         # A reviewer may accept SQL but return a malformed or
                         # incomplete replacement. Reconcile the contract itself
                         # once, independently, before wasting another SQL attempt.
@@ -790,7 +791,8 @@ class TextToSQLEngine:
                                 revised, reason = reconcile_requirements(
                                     call=lambda prompt: self._call_llm(prompt, task="verification"),
                                     question=question, context=context, sql=sql, schema=schema_text,
-                                    definitions=definitions, previous=requirements, codes=obligation_errors,
+                                    definitions=definitions, previous=requirements,
+                                    codes=list(dict.fromkeys(obligation_errors + repair_codes)),
                                     catalog=self.catalog, locked_metric=locked_metric, authorized_catalog=metadata,
                                 )
                                 review = {**review, "correction_reason": reason}
@@ -798,6 +800,8 @@ class TextToSQLEngine:
                                     diagnostic["contract_recovery"] = "independent_reconciliation"
                             except (DecisionFailure, ValueError, TypeError, KeyError, AttributeError) as exc:
                                 failure_codes = list(dict.fromkeys(obligation_errors + ["requirement_reconciliation_failed"]))
+                                if diagnostic is not None:
+                                    diagnostic["reconciliation_codes"] = list(exc.codes) if isinstance(exc, DecisionFailure) else list(validation_codes(exc))
                                 if isinstance(exc, DecisionFailure) and exc.category == "provider_error":
                                     failure_stage = "provider_error"
                                     outcome.error = "Independent requirement reconciliation unavailable; query not executed."

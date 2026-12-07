@@ -22,6 +22,7 @@ from app.company.entity_rules import check_rule_catalog, get_entity_rules, legac
 from app.text_to_sql.correctness import conjuncts
 from app.text_to_sql.physical_requirements import PhysicalAggregate, PhysicalGrouping, PhysicalPredicate, PhysicalExistence, check_physical_catalog, physical_errors
 from app.workflows.interpretation import INTERPRETATION_RULES
+from app.llm.structured import DecisionValidationError
 
 
 class GuardCount(BaseModel):
@@ -784,16 +785,16 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
     if (review.get("accepted") is not True or review.get("requirements_conflict") is not True
             or not isinstance(review.get("correction_reason"),str)
             or not review["correction_reason"].strip()):
-        raise ValueError("Explicit independent contract correction required")
+        raise DecisionValidationError("explicit_contract_correction_required")
     revised=Requirements.model_validate(review.get("revised_requirements"))
     check_registered_requirements(revised, authorized_catalog=authorized_catalog)
     if revised.simple_metric!=locked_metric:
-        raise ValueError("Confirmed metric cannot change in review")
+        raise DecisionValidationError("locked_metric_changed")
     if previous is not None:
         if previous.unique_output_indices and previous.unique_output_indices != revised.unique_output_indices:
-            raise ValueError("Explicit output grain cannot be discarded or changed during pre-execution repair")
+            raise DecisionValidationError("output_grain_changed")
         if previous.outputs is not None and revised.outputs is None:
-            raise ValueError("Explicit output contract cannot be discarded")
+            raise DecisionValidationError("explicit_outputs_discarded")
         # Preserve every individually proven obligation; an unrelated
         # failed requirement is not permission to remove a good one.
         neutral=Requirements(outputs=None,simple_metric=None,percentage_outputs=[],instructions=[])
@@ -801,22 +802,23 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
             for item in getattr(previous,field):
                 single=neutral.model_copy(update={field:[item]})
                 if not semantic_requirement_errors(single,sql,catalog) and item not in getattr(revised,field):
-                    raise ValueError("Previously proven obligation removed")
+                    raise DecisionValidationError("proven_obligation_removed")
         for field in ("entity_population","guard_population","physical_grouping"):
             value=getattr(previous,field)
             if value is not None:
                 single=neutral.model_copy(update={field:value})
                 if not semantic_requirement_errors(single,sql,catalog) and getattr(revised,field)!=value:
-                    raise ValueError("Previously proven population removed")
+                    raise DecisionValidationError("proven_population_removed")
         if previous.outputs is not None:
             single=neutral.model_copy(update={"outputs":previous.outputs})
             if not semantic_requirement_errors(single,sql,catalog) and len(revised.outputs)!=len(previous.outputs):
-                raise ValueError("Previously proven output shape changed")
+                raise DecisionValidationError("proven_output_shape_changed")
     if not (revised.outputs or revised.entity_counts or revised.entity_population or revised.entity_existence
             or revised.guard_counts or revised.guard_population or revised.percentage_outputs or revised.instructions
             or revised.physical_aggregates or revised.physical_grouping or revised.unique_output_indices
             or revised.physical_predicates or revised.physical_existence):
-        raise ValueError("Empty replacement contract")
-    if semantic_requirement_errors(revised,sql,catalog):
-        raise ValueError("Replacement requirements still unproved")
+        raise DecisionValidationError("empty_replacement_contract")
+    remaining_errors = semantic_requirement_errors(revised,sql,catalog)
+    if remaining_errors:
+        raise DecisionValidationError("replacement_contract_unproved", *remaining_errors)
     return revised
