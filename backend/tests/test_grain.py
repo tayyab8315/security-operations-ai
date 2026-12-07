@@ -59,3 +59,18 @@ def test_independent_nonempty_fixture_exposes_sibling_fanout():
     assert result_grain_errors(result,[0])
     assert not result_grain_errors(result,[0,1])
     assert not result_grain_errors(result,[])
+
+
+def test_complete_unique_constraint_not_single_column_hint():
+    from app.text_to_sql.grain import at_most_one
+    from app.text_to_sql.requirements import qualified_tree
+    from sqlglot.optimizer.scope import traverse_scope
+    cat=catalog_from_data({"tables":[
+        {"name":"parents","primary_key":["id"],"columns":[{"name":"id"},{"name":"year"}]},
+        {"name":"details","columns":[{"name":"parent_id","key":"UNI"},{"name":"year"},{"name":"amount"}],
+         "unique_constraints":[["parent_id","year"]]}]})
+    sql="SELECT p.id,d.amount FROM parents p LEFT JOIN details d ON d.parent_id=p.id"
+    def proof(s):
+        return at_most_one(list(traverse_scope(qualified_tree(s,cat)))[-1],"p",cat)
+    assert not proof(sql)
+    assert proof(sql+" AND d.year=p.year")

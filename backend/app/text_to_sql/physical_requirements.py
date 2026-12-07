@@ -7,10 +7,39 @@ be rewritten or independently reconciled; they are not silently approved.
 from __future__ import annotations
 
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
+from decimal import Decimal, InvalidOperation
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, StrictFloat, StrictStr, model_validator
 from sqlglot import exp
 
 from app.company.entity_rules import Identifier
+
+
+class PhysicalPredicate(BaseModel):
+    """Explicit literal condition on one named physical table/column."""
+    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
+    table: Identifier
+    column: Identifier
+    operator: Literal["eq","ne","gt","gte","lt","lte","is_null","not_null"]
+    value: StrictInt | StrictFloat | StrictStr | None = None
+
+    @model_validator(mode="after")
+    def shape(self):
+        if (self.operator in ("is_null","not_null")) != (self.value is None):
+            raise ValueError("Null operators must have no literal; comparisons need one")
+        return self
+
+
+class PhysicalExistence(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    root_table: Identifier
+    related_table: Identifier
+    negated: StrictBool
+
+    @model_validator(mode="after")
+    def shape(self):
+        if self.root_table == self.related_table:
+            raise ValueError("Self-related table roles are ambiguous")
+        return self
 
 
 class PhysicalAggregate(BaseModel):
@@ -52,6 +81,12 @@ def check_physical_catalog(requirements, metadata):
     for item in requirements.physical_aggregates:
         if item.table not in metadata or not set(item.columns).issubset(metadata[item.table]["columns"]):
             raise ValueError("Physical aggregate outside authorized schema")
+    for item in requirements.physical_predicates:
+        if item.table not in metadata or item.column not in metadata[item.table]["columns"]:
+            raise ValueError("Physical predicate outside authorized schema")
+    for item in requirements.physical_existence:
+        if item.root_table not in metadata or item.related_table not in metadata:
+            raise ValueError("Physical existence outside authorized schema")
     if requirements.physical_grouping:
         dims = [(d.table, d.column) for d in requirements.physical_grouping.dimensions]
         if len(set(dims)) != len(dims):
@@ -86,7 +121,12 @@ def _aggregate_proved(node, scope, obligation, catalog):
         columns = [operand]
     for alias in aliases:
         if not obligation.columns:
-            if (not isinstance(columns[0], exp.Star) or _nullable(scope, alias)
+            col = columns[0]
+            info = catalog.table(obligation.table)
+            nonnull = isinstance(col, exp.Column) and col.table.lower()==alias and (
+                col.name.lower() in info.primary_key or
+                any(c.name.lower()==col.name.lower() and not c.nullable for c in info.columns))
+            if (not (isinstance(col, exp.Star) or nonnull) or _nullable(scope, alias)
                     or not at_most_one(scope, alias, catalog)):
                 continue
             return True
@@ -102,11 +142,97 @@ def _aggregate_proved(node, scope, obligation, catalog):
     return False
 
 
+def _literal_matches(node, value):
+    if isinstance(value,str):
+        return isinstance(node, exp.Literal) and node.is_string and node.this==value
+    negative=isinstance(node,exp.Neg)
+    if negative:
+        node=node.this
+    if not isinstance(node,exp.Literal) or node.is_string:
+        return False
+    try:
+        return Decimal(("-" if negative else "")+str(node.this))==Decimal(str(value))
+    except (InvalidOperation,ValueError):
+        return False
+
+
+def _matches_predicate(node, alias, item):
+    def column(n):
+        return isinstance(n,exp.Column) and n.table.lower()==alias and n.name.lower()==item.column
+    if item.operator in ("is_null","not_null"):
+        if item.operator=="not_null":
+            if not isinstance(node,exp.Not):
+                return False
+            node=node.this
+        return isinstance(node,exp.Is) and column(node.this) and isinstance(node.expression,exp.Null)
+    kinds={"eq":exp.EQ,"ne":exp.NEQ,"gt":exp.GT,"gte":exp.GTE,"lt":exp.LT,"lte":exp.LTE}
+    inverse={"eq":"eq","ne":"ne","gt":"lt","gte":"lte","lt":"gt","lte":"gte"}
+    return (isinstance(node,kinds[item.operator]) and column(node.this) and _literal_matches(node.expression,item.value)
+            or isinstance(node,kinds[inverse[item.operator]]) and column(node.expression) and _literal_matches(node.this,item.value))
+
+
+def _root_predicate(root,item):
+    from app.text_to_sql.requirements import physical,_where
+    # Root-scope mandatory WHERE only: never accept OR, nested filters,
+    # or nullable ON predicates as proof of a root-wide condition.
+    aliases=[a for a,t in physical(root).items() if t==item.table]
+    return len(aliases)==1 and any(_matches_predicate(n,aliases[0],item) for n in _where(root))
+
+
+def _related_existence(root,scopes,item,catalog):
+    from app.text_to_sql.requirements import physical,_where,_on,_equal_keys,_nullable,_side
+    from app.text_to_sql.correctness import key_pairs
+    outer=physical(root)
+    aliases=[a for a,t in outer.items() if t==item.root_table]
+    if len(aliases)!=1 or _nullable(root,aliases[0]):
+        return False
+    anchor=aliases[0]
+    joins=root.expression.args.get("joins") or []
+    if anchor in {j.this.alias_or_name.lower() for j in joins}:
+        return False
+    pairs=key_pairs(catalog,item.root_table,item.related_table)
+    if not item.negated:
+        for join in joins:
+            a=join.this.alias_or_name.lower()
+            if outer.get(a)!=item.related_table or _side(join) not in ("","INNER") or str(join.args.get("kind") or "").upper() not in ("","INNER"):
+                continue
+            if any(group and all(_equal_keys(_on(join),anchor,x,a,y) for x,y in group) for group in pairs):
+                return True
+    for pred in _where(root):
+        negated=isinstance(pred,exp.Not)
+        node=pred.this if negated else pred
+        if negated!=item.negated or not isinstance(node,exp.Exists):
+            continue
+        query=node.this
+        if isinstance(query,exp.Subquery):
+            query=query.this
+        inner=scopes.get(id(query))
+        if inner is None or query.args.get("joins") or any(query.args.get(k) is not None for k in ("group","having","limit","offset")):
+            continue
+        if any(query.find_all(exp.AggFunc)):
+            continue
+        local=physical(inner)
+        if len(local)!=1 or len(inner.selected_sources)!=1 or anchor in inner.selected_sources:
+            continue
+        a,t=next(iter(local.items()))
+        if t!=item.related_table:
+            continue
+        if any(group and all(_equal_keys(_where(inner),anchor,x,a,y) for x,y in group) for group in pairs):
+            return True
+    return False
+
+
 def physical_errors(requirements, root, scopes, catalog):
     from app.text_to_sql.requirements import physical, _projection_expression
     from app.text_to_sql.grain import projection_origin
     errors = []
     projections = root.expression.selects
+    for i,item in enumerate(requirements.physical_predicates):
+        if not _root_predicate(root,item):
+            errors.append(f"physical_predicate_unproved_{i+1}")
+    for i,item in enumerate(requirements.physical_existence):
+        if not _related_existence(root,scopes,item,catalog):
+            errors.append(f"physical_existence_unproved_{i+1}")
     for item in requirements.physical_aggregates:
         if item.output_index >= len(projections):
             errors.append(f"physical_aggregate_unproved_{item.output_index + 1}")

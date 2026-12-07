@@ -47,4 +47,7 @@ def required_physical_tables(requirements):
     names = {item.table for item in requirements.physical_aggregates}
     if requirements.physical_grouping:
         names.update(d.table for d in requirements.physical_grouping.dimensions)
+    names.update(item.table for item in requirements.physical_predicates)
+    for item in requirements.physical_existence:
+        names.update((item.root_table,item.related_table))
     return names

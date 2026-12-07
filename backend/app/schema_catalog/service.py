@@ -42,6 +42,7 @@ class TableInfo:
     foreign_keys: list[dict] = field(default_factory=list)  # {column, referenced_table, referenced_column}
 
     foreign_key_groups: list[list[dict]] = field(default_factory=list)
+    unique_keys: list[list[str]] = field(default_factory=list)
 
     def column_names(self) -> list[str]:
         return [c.name for c in self.columns]
@@ -179,6 +180,16 @@ def catalog_from_data(data: dict) -> Catalog:
         if isinstance(pk, dict):  # tolerate alternate catalog shapes
             pk = pk.get("columns", [])
         info.primary_key = list(pk)
+        # Only complete declared unique keys prove uniqueness. A column's
+        # information_schema KEY flag does not encode a composite key.
+        unique = [x.get('columns', x.get('column_names', [])) if isinstance(x,dict) else x
+                  for x in t.get('unique_constraints', [])]
+        unique += [x.get('columns', []) for x in t.get('indexes', []) if x.get('unique')]
+        for key in unique:
+            if key and all(isinstance(c,str) and info.has_column(c) for c in key):
+                normalized = [c.lower() for c in key]
+                if normalized not in info.unique_keys:
+                    info.unique_keys.append(normalized)
         for fk in t.get("foreign_keys", []):
             group = [{k: col[k] for k in ("column", "referenced_table", "referenced_column")}
                      for col in fk.get("columns", [])]

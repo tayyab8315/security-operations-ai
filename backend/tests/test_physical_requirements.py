@@ -57,3 +57,47 @@ def test_unknown_or_unauthorized_physical_identifiers_fail():
                   revised_requirements=requirements(instructions=["total price"]).model_dump())
     with pytest.raises(ValueError):
         validate_reviewed_repair(review,r,"SELECT SUM(price) FROM widgets",catalog())
+
+
+def test_physical_explicit_root_predicates():
+    r=requirements(physical_predicates=[
+        {"table":"widgets","column":"kind","operator":"eq","value":"A"},
+        {"table":"widgets","column":"price","operator":"gte","value":-5}])
+    good="SELECT id FROM widgets WHERE kind='A' AND price>=-5"
+    assert not errs(r,good)
+    assert errs(r,good.replace("AND","OR"))
+    assert errs(r,good.replace(">=-5",">=-4"))
+    assert errs(r,good.replace("'A'","1"))
+    assert errs(r,"SELECT w.id FROM widgets w LEFT JOIN parts p ON p.widget_id=w.id AND w.kind='A' AND w.price>=-5")
+    assert not errs(r,"SELECT id FROM widgets WHERE 'A'=kind AND -5<=price")
+
+
+def test_physical_nonnull_and_direct_existence():
+    r=requirements(physical_predicates=[{"table":"events","column":"value","operator":"not_null"}])
+    assert not errs(r,"SELECT value FROM events WHERE value IS NOT NULL")
+    assert errs(r,"SELECT value FROM events")
+    e=requirements(physical_existence=[{"root_table":"widgets","related_table":"parts","negated":True}])
+    good="SELECT w.id FROM widgets w WHERE NOT EXISTS (SELECT 1 FROM parts p WHERE p.widget_id=w.id)"
+    assert not errs(e,good)
+    assert errs(e,good.replace("NOT EXISTS","EXISTS"))
+    assert errs(e,good.replace("p.widget_id=w.id","p.line=w.id"))
+    assert errs(e,good.replace("SELECT 1","SELECT COUNT(*)"))
+    p=e.model_copy(update={"physical_existence":[e.physical_existence[0].model_copy(update={"negated":False})]})
+    assert not errs(p,"SELECT DISTINCT w.id FROM widgets w JOIN parts p ON p.widget_id=w.id")
+    assert errs(p,"SELECT DISTINCT w.id FROM widgets w LEFT JOIN parts p ON p.widget_id=w.id")
+
+
+def test_count_physical_rows_accepts_nonnull_key_but_not_nullable_value():
+    r=requirements(physical_aggregates=[measure("widgets","count",[])])
+    assert not errs(r,"SELECT COUNT(id) FROM widgets")
+    assert errs(r,"SELECT COUNT(price) FROM widgets")
+    assert errs(r,"SELECT COUNT(w.id) FROM widgets w JOIN parts p ON p.widget_id=w.id")
+
+
+def test_repaired_physical_obligation_must_be_authorized():
+    revised=requirements(physical_predicates=[{"table":"widgets","column":"price","operator":"gt","value":0}])
+    review=dict(accepted=True,requirements_conflict=True,correction_reason="Fixture",
+        revised_requirements=revised.model_dump())
+    with pytest.raises(ValueError):
+        validate_reviewed_repair(review,None,"SELECT id FROM widgets WHERE price>0",catalog(),
+                                authorized_catalog={"widgets":{"columns":["id"]}})

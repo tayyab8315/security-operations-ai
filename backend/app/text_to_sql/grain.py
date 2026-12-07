@@ -40,7 +40,7 @@ def _key_sets(source, catalog, seen):
         if not info:
             return []
         keys = [frozenset(info.primary_key)] if info.primary_key else []
-        keys.extend(frozenset([c.name]) for c in info.columns if c.key == "UNI")
+        keys.extend(frozenset(key) for key in info.unique_keys)
         return keys
     if not isinstance(source, Scope) or not isinstance(source.expression, exp.Select) or id(source) in seen:
         return []

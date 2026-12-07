@@ -341,3 +341,18 @@ The comparison utility supports the actual chat export's separate
 workflow_llm_calls and engine_llm_calls counters, counts only complete
 usage samples, and reports their sum without double counting. The live
 benchmark remains an explicit operator task.
+
+
+### Generic semantic proof completion increment
+
+Typed physical obligations now include explicitly requested literal root
+predicates and plain direct-FK presence/absence for ordinary unregistered
+tables. The checker recognizes mandatory conjunctive WHERE comparisons,
+positive inner FK joins and simple correlated EXISTS/NOT EXISTS. OR,
+conditional aggregate predicates, indirect relationships, derived root
+filters and arbitrary equivalent formulations remain outside these proof
+shapes and require independent review or rewriting. A row count can use a
+non-null key rather than COUNT(*) where no fanout or outer-null extension
+is possible. Cardinality uses complete declared unique keys, not a column
+KEY flag. Replacement contracts are checked against the authorized catalog
+as well as the candidate SQL; no permission or business definition changes.

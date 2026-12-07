@@ -753,7 +753,7 @@ class TextToSQLEngine:
                 if obligation_errors:
                     try:
                         revised = validate_reviewed_repair(review, requirements, sql, self.catalog,
-                                                           locked_metric=locked_metric)
+                                                           locked_metric=locked_metric, authorized_catalog=metadata)
                     except (ValueError,TypeError,KeyError,AttributeError):
                         # A reviewer may accept SQL but return a malformed or
                         # incomplete replacement. Reconcile the contract itself
@@ -767,7 +767,7 @@ class TextToSQLEngine:
                                     call=lambda prompt: self._call_llm(prompt, task="verification"),
                                     question=question, context=context, sql=sql, schema=schema_text,
                                     definitions=definitions, previous=requirements, codes=obligation_errors,
-                                    catalog=self.catalog, locked_metric=locked_metric,
+                                    catalog=self.catalog, locked_metric=locked_metric, authorized_catalog=metadata,
                                 )
                                 review = {**review, "correction_reason": reason}
                                 if diagnostic is not None:

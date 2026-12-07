@@ -20,7 +20,7 @@ from sqlglot.optimizer.scope import Scope, traverse_scope
 from app.semantic_layer.metrics import METRICS, MetricId, confirmed_metric
 from app.company.entity_rules import check_rule_catalog, get_entity_rules, legacy_entity, rule_payload, foreign_keys_to
 from app.text_to_sql.correctness import conjuncts
-from app.text_to_sql.physical_requirements import PhysicalAggregate, PhysicalGrouping, check_physical_catalog, physical_errors
+from app.text_to_sql.physical_requirements import PhysicalAggregate, PhysicalGrouping, PhysicalPredicate, PhysicalExistence, check_physical_catalog, physical_errors
 from app.workflows.interpretation import INTERPRETATION_RULES
 
 
@@ -76,6 +76,8 @@ class Requirements(BaseModel):
     entity_existence: list[EntityExistence] = Field(default_factory=list, max_length=24)
     physical_aggregates: list[PhysicalAggregate] = Field(default_factory=list, max_length=24)
     physical_grouping: PhysicalGrouping | None = None
+    physical_predicates: list[PhysicalPredicate] = Field(default_factory=list, max_length=24)
+    physical_existence: list[PhysicalExistence] = Field(default_factory=list, max_length=12)
     unique_output_indices: list[int] = Field(default_factory=list, max_length=20)
     # Compatibility input, normalized to the same generic checks.
     guard_counts: list[GuardCount] = Field(default_factory=list, max_length=24)
@@ -135,6 +137,8 @@ SYSTEM = (
     "with negated=true for absence. Not for an event related to a root entity unless the event itself is registered. "
     "Ordinary physical-table questions are supported even without a registered business entity. Use the authorized catalog to distinguish physical rows, attributes and registered business entities. Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
     "For ordinary physical-table measures not represented by an approved entity, physical_aggregates can describe an explicitly requested plain COUNT, SUM, AVG, MIN or MAX output: exact authorized table, ordered column list (empty only for COUNT of physical rows), distinct and zero-based output index. Do not use for ratios, arithmetic across measures, or ambiguous lineage. Keep the full business conditions in instructions. Do not substitute physical requirements for approved entity semantics. "
+    "physical_predicates: explicit AND-connected root WHERE conditions on exact authorized physical columns, only when the original intent clearly specifies that literal and operator. Use [] for conditions inside aggregate expressions, ON, OR, subqueries, relative dates, implicit status meanings or ambiguous scope. Do not guess values. Do not use them to replace registered business rules. "
+    "physical_existence: explicit direct related-table presence/absence for unregistered physical entities; root_table and related_table must have a declared FK, and negated is true for absence. Use [] for self joins, indirect paths, ambiguous roots or business eligibility beyond plain related record existence; retain all such constraints in instructions. "
     "unique_output_indices: zero-based output columns jointly identifying one requested result row, only when explicitly requested and all identifying fields are projected. Use [] otherwise; do not infer uniqueness from names or measures. This checks returned row duplicates, not completeness. "
     "physical_grouping describes an explicit GROUP BY of exact physical table columns only; use null for derived expressions, implicit grain, or uncertain grouping. "
     "For absence of a related record, use the record entity, not a positively related owner entity, when the record is registered. "
@@ -679,7 +683,7 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
     try:
         check_registered_requirements(requirements, rules)
         obligations, populations = _obligations(requirements)
-        if requirements.outputs is None and not obligations and not populations and not requirements.percentage_outputs and not requirements.entity_existence and not requirements.physical_aggregates and not requirements.physical_grouping:
+        if requirements.outputs is None and not obligations and not populations and not requirements.percentage_outputs and not requirements.entity_existence and not requirements.physical_aggregates and not requirements.physical_grouping and not requirements.physical_predicates and not requirements.physical_existence:
             return []
         for name in {item.entity_id for item, _ in obligations} | {name for name, _ in populations} | {item.entity_id for item in requirements.entity_existence}:
             check_rule_catalog(rules[name], catalog)
@@ -726,7 +730,7 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
         return ["semantic_lineage_unresolved"]
 
 
-def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=None):
+def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=None, authorized_catalog=None):
     """Accept a replacement only with explicit independent approval and
     fresh deterministic proof. Never weaken already-proven obligations.
 
@@ -739,7 +743,7 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
             or not review["correction_reason"].strip()):
         raise ValueError("Explicit independent contract correction required")
     revised=Requirements.model_validate(review.get("revised_requirements"))
-    check_registered_requirements(revised)
+    check_registered_requirements(revised, authorized_catalog=authorized_catalog)
     if revised.simple_metric!=locked_metric:
         raise ValueError("Confirmed metric cannot change in review")
     if previous is not None:
@@ -750,7 +754,7 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
         # Preserve every individually proven obligation; an unrelated
         # failed requirement is not permission to remove a good one.
         neutral=Requirements(outputs=None,simple_metric=None,percentage_outputs=[],instructions=[])
-        for field in ("entity_counts","guard_counts","entity_existence","percentage_outputs","physical_aggregates"):
+        for field in ("entity_counts","guard_counts","entity_existence","percentage_outputs","physical_aggregates","physical_predicates","physical_existence"):
             for item in getattr(previous,field):
                 single=neutral.model_copy(update={field:[item]})
                 if not semantic_requirement_errors(single,sql,catalog) and item not in getattr(revised,field):
@@ -767,7 +771,8 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
                 raise ValueError("Previously proven output shape changed")
     if not (revised.outputs or revised.entity_counts or revised.entity_population or revised.entity_existence
             or revised.guard_counts or revised.guard_population or revised.percentage_outputs or revised.instructions
-            or revised.physical_aggregates or revised.physical_grouping or revised.unique_output_indices):
+            or revised.physical_aggregates or revised.physical_grouping or revised.unique_output_indices
+            or revised.physical_predicates or revised.physical_existence):
         raise ValueError("Empty replacement contract")
     if semantic_requirement_errors(revised,sql,catalog):
         raise ValueError("Replacement requirements still unproved")

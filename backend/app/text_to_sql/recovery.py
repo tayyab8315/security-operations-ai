@@ -16,7 +16,7 @@ class Reconciliation(BaseModel):
 
 
 def reconcile_requirements(*, call, question, context, sql, schema, definitions,
-                           previous, codes, catalog, locked_metric):
+                           previous, codes, catalog, locked_metric, authorized_catalog=None):
     """Second reviewer independently reinterprets original intent and checks SQL.
 
     A positive result must preserve individually proven obligations and pass
@@ -43,6 +43,6 @@ def reconcile_requirements(*, call, question, context, sql, schema, definitions,
             }, ensure_ascii=False)},
         ],
         check=lambda value: validate_reviewed_repair(value.model_dump(), previous, sql, catalog,
-                                                      locked_metric=locked_metric))
+                                                      locked_metric=locked_metric, authorized_catalog=authorized_catalog))
     review = result.value.model_dump()
-    return validate_reviewed_repair(review, previous, sql, catalog, locked_metric=locked_metric), review["correction_reason"]
+    return validate_reviewed_repair(review, previous, sql, catalog, locked_metric=locked_metric, authorized_catalog=authorized_catalog), review["correction_reason"]
