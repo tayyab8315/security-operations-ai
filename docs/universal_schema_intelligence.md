@@ -385,3 +385,56 @@ column KEY flags. These checks cover supported shapes, not arbitrary SQL
 equivalence.
 
 The scripted LangGraph regression also covers an English request followed by a Spanish projection change and a Roman Urdu date correction. It checks the preserved site/date constraints and current language routing, not live language-model understanding or translation quality.
+
+
+## Consolidated release candidate: RAG, hybrid and relationship coverage
+
+Document ingestion validates filenames before filesystem operations, caps upload
+reads and query retrieval limits, and defaults new non-admin uploads to an
+owner-only audience unless explicitly shared with their own role. Existing
+documents and audiences are not migrated or modified automatically. Existing
+same-owner duplicate uploads preserve the original record and audience.
+Application DB status and ACLs are rechecked after Qdrant candidate retrieval
+and before any provider receives passages. Deleted, failed, stale or mismatched
+points are rejected. Vector writes and deletes wait for acknowledgment.
+The direct document answer API now requires an independent grounding verdict;
+an in-range citation alone does not establish relevance or support.
+
+The LangGraph supervisor's hybrid source questions are executed once each,
+without a second model rewriting filters or retrying denied queries. The
+original agent-tool utility remains available but is not on this hybrid path.
+Unverified database outcomes are not usable evidence; rejected document drafts
+are not replaced with unrelated raw passages. Partial answers clearly identify
+missing evidence. This trades speculative replanning for bounded predictable
+execution and preserves existing authorization controls.
+
+A separate optional catalog-derived relationship smoke suite tests positive
+and negative existence for complete authorized FK groups, including composite
+and self references. It is distinct from the 202 single-table structural
+cases and 100 reviewed business cases. Inspect without LLM calls:
+
+```bash
+PYTHONPATH=backend python -m app.evaluation.relationship_suite
+```
+
+Enable BENCHMARK_RELATIONSHIP_SUITE_ENABLED=true only for a dedicated
+evaluation deployment and use --suite relationships in the live benchmark
+CLI. References must pass the existing SQL validator; excluded shapes are
+reported. Actual business questions, reference fixtures and independent
+semantic review remain necessary for accuracy acceptance.
+
+Physical measure proof now recognizes non-null child-key counts on LEFT
+JOINs, complete non-null DISTINCT identities and simple row-preserving
+derived projections; grouped outputs can be traced through direct derived
+projection wrappers. It rejects deduplicated or arithmetic-transformed
+source measures in these restricted proofs. SQL equivalence across all
+possible queries is not claimed.
+
+Offline acceptance includes document authorization, grounding, hybrid
+branch preservation and response-format tests. Factory acceptance exercises
+real PostgreSQL/Qdrant permissions and deletion with deterministic test
+vectors, not actual embedding-model or LLM quality. The original security
+company data and active deployment are untouched. The implementation can
+be handed over as a release candidate only after CI passes; real metadata
+publication, actual live benchmark, human semantic review and deployment
+approval are operational acceptance steps, not automated guarantees.

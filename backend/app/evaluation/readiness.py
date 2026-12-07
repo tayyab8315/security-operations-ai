@@ -43,7 +43,9 @@ def report(*, live=False):
     inventory=structural_inventory(json.loads(settings.catalog_file.read_text(encoding="utf-8")))
     expected,visible=current_binding(catalog)
     structural,excluded=structural_cases(catalog)
-    reviewed=[c for c in cases().values() if c["category"]!="structural_smoke"]
+    from app.evaluation.relationship_suite import relationship_cases
+    relationships,relationship_excluded=relationship_cases(catalog)
+    reviewed=[c for c in cases().values() if c["category"] not in ("structural_smoke","structural_relationship")]
     checks=settings_checks(settings)
     output={
         "binding":expected,"catalog_tables":len(inventory),
@@ -54,6 +56,8 @@ def report(*, live=False):
         "reviewed_business_coverage":coverage_report(reviewed,catalog),
         "structural_coverage":coverage_report(structural,catalog),
         "structural_exclusion_count":len(excluded),
+        "relationship_coverage":coverage_report(relationships,catalog),
+        "relationship_reference_exclusion_count":len(relationship_excluded),
         "configuration_checks":checks,
         "metadata_review_ui_enabled":settings.semantic_table_review_ui_enabled,
         "metadata_runtime_enabled":settings.semantic_table_registry_enabled,

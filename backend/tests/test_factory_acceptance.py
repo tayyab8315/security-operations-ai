@@ -89,3 +89,39 @@ def test_readiness_real_disposable_databases():
     assert not evidence["metadata_review_complete"]
     assert not evidence["configuration_passed"]  # No real provider key in CI.
     assert not evidence["production_approved"]
+
+
+def test_real_qdrant_document_permissions_and_stale_acl(monkeypatch,db_session,admin_credentials):
+    """Real PostgreSQL + Qdrant, deterministic test vectors, no model network."""
+    from app.database.models import UserApp, Role
+    from app.ingestion.service import ingest_document,delete_document
+    from app.rag import store
+    from app.rag.access import authorized_candidates
+    from uuid import uuid4
+    class Embedder:
+        dim=3
+        def embed(self,texts):
+            return [[1.0,0.0,0.0] for _ in texts]
+    monkeypatch.setattr(store,"get_embedder",lambda:Embedder())
+    owner=db_session.query(UserApp).filter_by(email=admin_credentials["email"]).one()
+    reader=UserApp(email=uuid4().hex+"@fixture.local",password_hash="fixture-only",
+                   role=Role.guard,is_active=True)
+    db_session.add(reader);db_session.commit()
+    doc=ingest_document(db_session,owner_id=owner.id,owner_email=owner.email,
+        filename="acceptance-policy.txt",data=b"Fixture policy: wear the approved safety badge.",
+        allowed_roles=["guard"])
+    client=store.get_client()
+    try:
+        def search(user_id,role):
+            return store.hybrid_search(client,query="approved safety badge",user_id=user_id,role=role,top_k=5)
+        hits=search(reader.id,"guard")
+        assert any(h["doc_id"]==doc.id for h in hits)
+        doc.allowed_roles=[];db_session.commit()  # Qdrant still has the old role.
+        assert not any(h["doc_id"]==doc.id for h in search(reader.id,"guard"))
+        assert any(h["doc_id"]==doc.id for h in search(owner.id,"admin"))
+        doc_id=doc.id
+        delete_document(db_session,doc=doc,actor_email=owner.email)
+        assert not authorized_candidates(hits,user_id=owner.id,role="admin")
+        assert not any(h["doc_id"]==doc_id for h in search(owner.id,"admin"))
+    finally:
+        client.close()

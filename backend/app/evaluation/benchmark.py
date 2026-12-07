@@ -31,6 +31,13 @@ def cases():
         if {c["id"] for c in entries} & {c["id"] for c in smoke}:
             raise ValueError("Structural benchmark IDs overlap reviewed cases")
         entries = [*entries, *smoke]
+    if get_settings().benchmark_relationship_suite_enabled:
+        from app.evaluation.relationship_suite import relationship_cases
+        from app.schema_catalog.service import load_catalog
+        relations,_=relationship_cases(load_catalog())
+        if {c["id"] for c in entries} & {c["id"] for c in relations}:
+            raise ValueError("Relationship benchmark IDs overlap other cases")
+        entries=[*entries,*relations]
     return {case["id"]: case for case in entries}
 
 
