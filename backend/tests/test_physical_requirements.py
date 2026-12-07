@@ -136,3 +136,13 @@ def test_root_comparison_proves_nonnull_without_extra_filter():
     assert errs(r,"SELECT id FROM widgets WHERE price > 10 OR kind='A'")
     assert errs(r,"SELECT id FROM widgets WHERE COALESCE(price,100)>10")
     assert errs(r,"SELECT id FROM widgets WHERE price <=> NULL")
+
+
+def test_self_join_grouping_requires_projected_role():
+    cat=catalog_from_data({"tables":[{"name":"staff","primary_key":["id"],"columns":[{"name":"id","type":"INT"},{"name":"manager_id","type":"INT"}],"foreign_keys":[{"columns":[{"column":"manager_id","referenced_table":"staff","referenced_column":"id"}]}]}]})
+    r=requirements(physical_grouping={"dimensions":[{"table":"staff","column":"id","output_index":0}]})
+    good="SELECT m.id,COUNT(s.id) FROM staff s JOIN staff m ON s.manager_id=m.id GROUP BY m.id"
+    assert not semantic_requirement_errors(r,good,cat,entity_rules={})
+    assert semantic_requirement_errors(r,good.replace("GROUP BY m.id","GROUP BY s.id"),cat,entity_rules={})
+    ambiguous=requirements(physical_grouping={"dimensions":[{"table":"staff","column":"id"}]})
+    assert semantic_requirement_errors(ambiguous,good,cat,entity_rules={})

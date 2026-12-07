@@ -159,6 +159,7 @@ SYSTEM = (
     "Per-group counts, formulas, comparisons, groupings and extra filters MUST use null. "
     "instructions: concise list of all conditions, row preservation, grain, units, date boundaries, distinctness, "
     "null/zero defaults, and any constraints not captured by the typed obligations. Use the original request, not an advisory rewrite. "
+    "For a physical grouping dimension in a self-join, use output_index only when the original request explicitly identifies the projected dimension; otherwise use instructions for ambiguous roles. "
     "Return exactly the specified JSON schema."
 )
 

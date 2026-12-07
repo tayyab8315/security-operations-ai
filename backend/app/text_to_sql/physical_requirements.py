@@ -69,6 +69,8 @@ class PhysicalDimension(BaseModel):
     model_config = ConfigDict(extra="forbid")
     table: Identifier
     column: Identifier
+    # Optional explicit projected dimension identifies its alias in a self-join.
+    output_index: int | None = Field(default=None, ge=0, le=99)
 
 
 class PhysicalGrouping(BaseModel):
@@ -89,7 +91,8 @@ def check_physical_catalog(requirements, metadata):
             raise ValueError("Physical existence outside authorized schema")
     if requirements.physical_grouping:
         dims = [(d.table, d.column) for d in requirements.physical_grouping.dimensions]
-        if len(set(dims)) != len(dims):
+        identities = [(d.table,d.column,d.output_index) for d in requirements.physical_grouping.dimensions]
+        if len(set(identities)) != len(identities):
             raise ValueError("Duplicate physical grouping dimension")
         if any(t not in metadata or c not in metadata[t]["columns"] for t,c in dims):
             raise ValueError("Physical grouping outside authorized schema")
@@ -308,6 +311,32 @@ def physical_errors(requirements, root, scopes, catalog):
         actual = [projection_origin(c, owner) for c in group.expressions
                   if isinstance(c, exp.Column)] if group is not None else []
         expected = [(d.table, d.column.lower()) for d in requirements.physical_grouping.dimensions]
-        if group is None or any(v for k,v in group.args.items() if k!="expressions") or len(actual) != len(group.expressions) or sorted(actual, key=str) != sorted(expected, key=str):
+        valid = (group is not None and not any(v for k,v in group.args.items() if k!="expressions")
+                 and len(actual) == len(group.expressions) and sorted(actual, key=str) == sorted(expected, key=str))
+        if valid:
+            # When a dimension explicitly identifies its projected position,
+            # check the actual qualified column, not just its physical origin.
+            # Reject ambiguity for repeated physical tables without a role.
+            used=set()
+            for dim in requirements.physical_grouping.dimensions:
+                options=[i for i,c in enumerate(group.expressions)
+                         if i not in used and projection_origin(c,owner)==(dim.table,dim.column.lower())]
+                if dim.output_index is not None:
+                    if owner is not root or dim.output_index>=len(projections):
+                        valid=False
+                        break
+                    node=projections[dim.output_index]
+                    node=node.this if isinstance(node,exp.Alias) else node
+                    options=[i for i in options if isinstance(node,exp.Column)
+                             and node.table.lower()==group.expressions[i].table.lower()
+                             and node.name.lower()==group.expressions[i].name.lower()]
+                elif sum(1 for table in physical(owner).values() if table==dim.table)>1:
+                    valid=False
+                    break
+                if len(options)!=1:
+                    valid=False
+                    break
+                used.add(options[0])
+        if not valid:
             errors.append("physical_grouping_unproved")
     return errors

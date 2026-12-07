@@ -297,6 +297,7 @@ class TextToSQLEngine:
         outcome.verification["engine_elapsed_ms"] = round((perf_counter()-started)*1000)
         outcome.verification["engine_stage_ms"] = dict(self._stage_ms)
         outcome.verification["llm_task_usage"] = self._task_usage
+        outcome.usage.update({"llm_calls":self._llm_calls,"prompt_tokens":self._prompt_tokens,"completion_tokens":self._completion_tokens})
         return outcome
 
     def _stage(self, name, started):
