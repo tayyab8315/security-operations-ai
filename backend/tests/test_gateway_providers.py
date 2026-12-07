@@ -236,3 +236,41 @@ def test_mock_settings_ignore_deployment_environment(monkeypatch):
     assert s.primary_provider == "openrouter"
     assert s.gemini_model_for("sql") == "unit-test-model"
     assert s.gemini_max_tokens == 2048
+
+
+def test_explicit_dotenv_llm_settings_override_codespace_secrets(tmp_path, monkeypatch):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text(
+        "GEMINI_API_KEY=file-test-key\n"
+        "OPENROUTER_API_KEY=\n"
+        "LLM_PRIMARY_PROVIDER=gemini\n"
+        "GEMINI_MODEL=file-model\n"
+        "GEMINI_MODEL_SQL=file-sql-model\n"
+        "GEMINI_FALLBACK_MODELS=\n"
+        "BUSINESS_DB_PASSWORD=file-db-fixture\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("GEMINI_API_KEY", "injected-test-key")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "injected-openrouter-test-key")
+    monkeypatch.setenv("LLM_PRIMARY_PROVIDER", "openrouter")
+    monkeypatch.setenv("GEMINI_MODEL", "injected-model")
+    monkeypatch.setenv("GEMINI_MODEL_SQL", "injected-sql-model")
+    monkeypatch.setenv("GEMINI_FALLBACK_MODELS", "injected-fallback")
+    monkeypatch.setenv("BUSINESS_DB_PASSWORD", "injected-db-fixture")
+    s = Settings(_env_file=dotenv)
+    assert s.gemini_api_key == "file-test-key"
+    assert s.openrouter_api_key == ""
+    assert s.primary_provider == "gemini"
+    assert s.gemini_model == "file-model"
+    assert s.gemini_model_for("sql") == "file-sql-model"
+    assert s.gemini_fallback_models == ""
+    assert s.business_db_password == "injected-db-fixture"
+    assert Settings(_env_file=dotenv, gemini_api_key="constructor-fixture").gemini_api_key == "constructor-fixture"
+
+
+def test_missing_dotenv_llm_value_can_use_environment(tmp_path, monkeypatch):
+    dotenv = tmp_path / ".env"
+    dotenv.write_text("LLM_PRIMARY_PROVIDER=gemini\n", encoding="utf-8")
+    monkeypatch.setenv("GEMINI_API_KEY", "environment-fixture")
+    assert Settings(_env_file=dotenv).gemini_api_key == "environment-fixture"
+    assert Settings(_env_file=None).gemini_api_key == "environment-fixture"

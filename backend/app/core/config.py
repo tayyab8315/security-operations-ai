@@ -22,6 +22,23 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @classmethod
+    def settings_customise_sources(cls, settings_cls, init_settings,
+                                   env_settings, dotenv_settings, file_secret_settings):
+        """Prefer explicitly configured .env LLM settings over injected secrets.
+
+        Keep normal environment precedence for database, security and deployment
+        settings. Missing .env LLM fields may still use the process environment;
+        an explicitly empty API key or fallback list takes precedence as well.
+        Explicit constructor values remain highest priority.
+        """
+        def llm_dotenv_settings():
+            return {name: value for name, value in dotenv_settings().items()
+                    if name in settings_cls.model_fields
+                    and name.startswith(("gemini_", "openrouter_", "llm_"))}
+        return (init_settings, llm_dotenv_settings, env_settings,
+                dotenv_settings, file_secret_settings)
+
     app_env: str = "dev"
     app_host: str = "127.0.0.1"
     app_port: int = 8000
