@@ -167,6 +167,8 @@ def validate_sql(sql: str, role: Role, catalog: Catalog | None = None) -> Valida
     try:
         errors.extend(join_errors(resolved, catalog))
         errors.extend(fanout_errors(resolved, catalog))
+        from app.text_to_sql.grain import sibling_fanout_errors
+        errors.extend(sibling_fanout_errors(resolved, catalog))
     except Exception:
         errors.append("could not verify JOIN relationships")
 

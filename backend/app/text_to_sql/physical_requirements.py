@@ -61,7 +61,8 @@ def check_physical_catalog(requirements, metadata):
 
 
 def _aggregate_proved(node, scope, obligation, catalog):
-    from app.text_to_sql.requirements import physical, _nullable, _unique_per_entity, _count_operand
+    from app.text_to_sql.requirements import physical, _nullable, _count_operand
+    from app.text_to_sql.grain import at_most_one
     sources = physical(scope)
     aliases = [a for a,t in sources.items() if t == obligation.table]
     if not aliases:
@@ -86,7 +87,7 @@ def _aggregate_proved(node, scope, obligation, catalog):
     for alias in aliases:
         if not obligation.columns:
             if (not isinstance(columns[0], exp.Star) or _nullable(scope, alias)
-                    or not _unique_per_entity(scope, alias, catalog)):
+                    or not at_most_one(scope, alias, catalog)):
                 continue
             return True
         if not all(isinstance(c, exp.Column) and c.table.lower() == alias for c in columns):
@@ -95,7 +96,7 @@ def _aggregate_proved(node, scope, obligation, catalog):
             continue
         # COUNT/SUM/AVG may change under multiplication. MIN/MAX and
         # DISTINCT COUNT are insensitive to duplicates (not to missing rows).
-        if not distinct and obligation.operation in ("count", "sum", "avg") and not _unique_per_entity(scope, alias, catalog):
+        if not distinct and obligation.operation in ("count", "sum", "avg") and not at_most_one(scope, alias, catalog):
             continue
         return True
     return False
@@ -103,6 +104,7 @@ def _aggregate_proved(node, scope, obligation, catalog):
 
 def physical_errors(requirements, root, scopes, catalog):
     from app.text_to_sql.requirements import physical, _projection_expression
+    from app.text_to_sql.grain import projection_origin
     errors = []
     projections = root.expression.selects
     for item in requirements.physical_aggregates:
@@ -117,7 +119,7 @@ def physical_errors(requirements, root, scopes, catalog):
         # output-row uniqueness or grouping through a derived table.
         sources = physical(root)
         group = root.expression.args.get("group")
-        actual = [(sources.get(c.table.lower()), c.name.lower()) for c in group.expressions
+        actual = [projection_origin(c, root) for c in group.expressions
                   if isinstance(c, exp.Column)] if group is not None else []
         expected = [(d.table, d.column.lower()) for d in requirements.physical_grouping.dimensions]
         if group is None or len(actual) != len(group.expressions) or sorted(actual, key=str) != sorted(expected, key=str):

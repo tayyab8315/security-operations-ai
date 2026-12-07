@@ -23,6 +23,14 @@ def cases():
         raise RuntimeError("No reviewed benchmark configured for this company")
     profile = get_company_profile()
     entries = read_manifest(resolve_path(path), expected_count=100 if profile.runtime == "security_v1" else None)
+    from app.core.config import get_settings
+    if get_settings().benchmark_structural_suite_enabled:
+        from app.evaluation.structural_suite import structural_cases
+        from app.schema_catalog.service import load_catalog
+        smoke, _ = structural_cases(load_catalog())
+        if {c["id"] for c in entries} & {c["id"] for c in smoke}:
+            raise ValueError("Structural benchmark IDs overlap reviewed cases")
+        entries = [*entries, *smoke]
     return {case["id"]: case for case in entries}
 
 

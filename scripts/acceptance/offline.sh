@@ -10,7 +10,7 @@ export OPENROUTER_API_KEY="" GEMINI_API_KEY=""
 python -m compileall -q backend/app backend/tests scripts/acceptance
 PYTHONPATH=backend python -m pytest -q \
  backend/tests/test_company_profile.py backend/tests/test_company_discovery.py backend/tests/test_table_intelligence.py backend/tests/test_table_registry.py \
- backend/tests/test_generic_entities.py backend/tests/test_semantic_requirements.py backend/tests/test_physical_requirements.py backend/tests/test_schema_refresh.py backend/tests/test_relationship_graph.py backend/tests/test_table_intelligence_api.py backend/tests/test_benchmark_coverage.py \
+ backend/tests/test_generic_entities.py backend/tests/test_semantic_requirements.py backend/tests/test_physical_requirements.py backend/tests/test_schema_refresh.py backend/tests/test_relationship_graph.py backend/tests/test_table_intelligence_api.py backend/tests/test_benchmark_coverage.py backend/tests/test_grain.py backend/tests/test_structural_suite.py \
  backend/tests/test_symbolic.py backend/tests/test_semantic_onboarding.py \
  backend/tests/test_company_preflight.py backend/tests/test_company_binding.py \
  backend/tests/test_row_policy.py backend/tests/test_explicit_column_grants.py \

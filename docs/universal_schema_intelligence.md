@@ -177,3 +177,34 @@ PYTHONPATH=backend python -m app.evaluation.coverage
 It reports missing catalog tables, physical table frequency and invalid
 reference case IDs, not answer accuracy. Expanded reviewed all-table cases,
 independent result fixtures, and end-to-end model execution remain required.
+
+
+## Increment 6: aggregate grain and structural benchmark
+
+The qualified AST checker tracks direct column origins through derived
+projections and proves at-most-one matches using complete physical keys
+or projected derived grouping keys. This is a cardinality upper bound,
+not a guarantee that every expected root row is present. It detects a
+direct sibling-child fanout shape, while preserving distinct counts and
+isolated preaggregations. General CTE equivalence, arbitrary joins,
+complex conditional filters and full row-population proof remain outside
+this limited checker.
+
+The previous schema-selection prompt syntax error is corrected.
+
+Inspect catalog-derived structural cases without executing business SQL:
+
+```bash
+PYTHONPATH=backend python -m app.evaluation.structural_suite
+```
+
+For a dedicated test deployment, BENCHMARK_STRUCTURAL_SUITE_ENABLED=true
+adds a separate structural_smoke category to the existing benchmark API.
+Each authorized table receives a record count and a non-NULL column count
+when the ordinary SQL validator approves the reference. The reviewed 100
+business questions remain unchanged and the default setting is off.
+Report structural and business accuracy separately (the existing combined
+headline score is not a business-only score when this flag is enabled).
+Use varied fixtures with nonempty, NULL and unequal populations; these
+generated cases are not a substitute for independently reviewed business
+semantics. No actual live model run or result accuracy is asserted.
