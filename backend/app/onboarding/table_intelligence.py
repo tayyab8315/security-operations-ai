@@ -20,7 +20,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--propose", action="store_true", help="Generate unconfirmed table meanings")
     parser.add_argument("--allow-metadata-to-provider", action="store_true")
+    parser.add_argument("--previous-catalog", type=str)
+    parser.add_argument("--previous-proposal", type=str)
     args = parser.parse_args()
+    if bool(args.previous_catalog) != bool(args.previous_proposal) or (args.previous_catalog and not args.propose):
+        parser.error("Incremental mode requires --propose and both previous artifacts")
     if args.propose and not args.allow_metadata_to_provider:
         parser.error("Explicit metadata provider authorization required")
     try:
@@ -39,7 +43,15 @@ def main():
             approved = {name: {c.name for c in catalog.visible_columns(Role.admin, name)}
                         for name in catalog.tables if catalog.role_can_access_table(Role.admin, name)}
             gateway = OpenRouterGateway()
+            previous_data = previous_draft = None
+            if args.previous_catalog:
+                from pathlib import Path
+                previous_data = json.loads(Path(args.previous_catalog).read_text(encoding="utf-8"))
+                previous_draft = json.loads(Path(args.previous_proposal).read_text(encoding="utf-8"))
+                if previous_draft.get("company_id") != profile.id:
+                    raise ValueError("Previous proposal belongs to another company")
             payload = generate_review_draft(data, approved_columns=approved,
+                previous_data=previous_data, previous_draft=previous_draft,
                 call=lambda messages: gateway.chat(task="planning", structured=True, messages=messages, max_tokens=8192))
         else:
             payload = {"state": "structural_inventory", "schema_digest": digest,

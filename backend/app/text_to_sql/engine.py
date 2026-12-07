@@ -303,10 +303,10 @@ class TextToSQLEngine:
             outcome.status = "clarification"
             outcome.error = "Could not validate the requested data intent."
             return outcome
-        if self.settings.sql_schema_drift_check or get_company_profile().runtime == "generic_pilot":
+        if self.settings.sql_schema_drift_check or getattr(self.settings, "sql_schema_detailed_drift_check", False) or get_company_profile().runtime == "generic_pilot":
             from app.schema_catalog.drift import ensure_current
             try:
-                if ensure_current(self.catalog):
+                if ensure_current(self.catalog, detailed=getattr(self.settings, "sql_schema_detailed_drift_check", False)):
                     outcome.error = "Live schema differs from reviewed catalog; administrator review required."
                     return outcome
             except Exception:
@@ -325,7 +325,7 @@ class TextToSQLEngine:
                     messages=requirement_messages(question, original_question=original_question,
                         previous_questions=previous_questions or [], previous_clarification=previous_clarification,
                         definitions=all_definitions, conversation_context=conversation_context, authorized_catalog=metadata),
-                    model=Requirements, stage="semantic_requirements", check=check_registered_requirements)
+                    model=Requirements, stage="semantic_requirements", check=lambda value: check_registered_requirements(value, authorized_catalog=metadata))
                 requirements = extracted.value
                 requirement_status = "repaired" if extracted.repaired else "extracted"
             except DecisionFailure as exc:

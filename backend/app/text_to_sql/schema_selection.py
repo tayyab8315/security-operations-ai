@@ -51,6 +51,7 @@ def catalog_input(catalog, role):
     allowed = sorted(t for t in catalog.tables if catalog.role_can_access_table(role, t))
     view = catalog.filtered_schema(role, allowed)
     result = {t: {"columns": [c["name"] for c in spec["columns"]],
+                "primary_key": spec["primary_key"] if spec["primary_key"] == catalog.table(t).primary_key else [],
                 "relationships": [f'{fk["column"]} -> {fk["referenced_table"]}.{fk["referenced_column"]}'
                                   for fk in spec["foreign_keys"]]}
             for t, spec in view.items()}

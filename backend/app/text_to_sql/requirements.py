@@ -20,6 +20,7 @@ from sqlglot.optimizer.scope import Scope, traverse_scope
 from app.semantic_layer.metrics import METRICS, MetricId, confirmed_metric
 from app.company.entity_rules import check_rule_catalog, get_entity_rules, legacy_entity, rule_payload, foreign_keys_to
 from app.text_to_sql.correctness import conjuncts
+from app.text_to_sql.physical_requirements import PhysicalAggregate, PhysicalGrouping, check_physical_catalog, physical_errors
 from app.workflows.interpretation import INTERPRETATION_RULES
 
 
@@ -73,6 +74,8 @@ class Requirements(BaseModel):
     entity_counts: list[EntityCount] = Field(default_factory=list, max_length=24)
     entity_population: str | None = Field(default=None, max_length=64)
     entity_existence: list[EntityExistence] = Field(default_factory=list, max_length=24)
+    physical_aggregates: list[PhysicalAggregate] = Field(default_factory=list, max_length=24)
+    physical_grouping: PhysicalGrouping | None = None
     # Compatibility input, normalized to the same generic checks.
     guard_counts: list[GuardCount] = Field(default_factory=list, max_length=24)
     guard_population: Literal["any", "employed", "former"] | None = None
@@ -88,7 +91,7 @@ class Requirements(BaseModel):
     def check_indices(self):
         if self.outputs is not None and (not self.outputs or any(not x.strip() for x in self.outputs)):
             raise ValueError("Explicit output list cannot be empty")
-        indices = self.percentage_outputs + [x.output_index for x in [*self.guard_counts, *self.entity_counts] if x.output_index is not None]
+        indices = self.percentage_outputs + [x.output_index for x in [*self.guard_counts, *self.entity_counts, *self.physical_aggregates] if x.output_index is not None]
         if any(i < 0 or i > 99 or (self.outputs is not None and i >= len(self.outputs)) for i in indices):
             raise ValueError("Output obligation index outside projection")
         if self.simple_metric is not None and self.outputs is not None and len(self.outputs) != 1:
@@ -128,6 +131,8 @@ SYSTEM = (
     "entity_existence: use for explicit presence/absence of an approved eligible entity related to the returned rows, "
     "with negated=true for absence. Not for an event related to a root entity unless the event itself is registered. "
     "Ordinary physical-table questions are supported even without a registered business entity. Use the authorized catalog to distinguish physical rows, attributes and registered business entities. Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
+    "For ordinary physical-table measures not represented by an approved entity, physical_aggregates can describe an explicitly requested plain COUNT, SUM, AVG, MIN or MAX output: exact authorized table, ordered column list (empty only for COUNT of physical rows), distinct and zero-based output index. Do not use for ratios, arithmetic across measures, or ambiguous lineage. Keep the full business conditions in instructions. Do not substitute physical requirements for approved entity semantics. "
+    "physical_grouping describes an explicit GROUP BY of exact physical table columns only; use null for derived expressions, implicit grain, or uncertain grouping. "
     "For absence of a related record, use the record entity, not a positively related owner entity, when the record is registered. "
     "When the same table is used in multiple roles, describe the returned/grouped population rather than the joined measurement. "
     "For a percentage, do not confuse its numerator population with its output population. "
@@ -428,7 +433,9 @@ def _obligations(requirements):
     return result, populations
 
 
-def check_registered_requirements(requirements, rules=None):
+def check_registered_requirements(requirements, rules=None, *, authorized_catalog=None):
+    if authorized_catalog is not None:
+        check_physical_catalog(requirements, authorized_catalog)
     rules = get_entity_rules() if rules is None else rules
     counts, populations = _obligations(requirements)
     if (any(item.entity_id not in rules for item, _ in counts) or any(name not in rules for name, _ in populations)
@@ -668,17 +675,18 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
     try:
         check_registered_requirements(requirements, rules)
         obligations, populations = _obligations(requirements)
-        if requirements.outputs is None and not obligations and not populations and not requirements.percentage_outputs and not requirements.entity_existence:
+        if requirements.outputs is None and not obligations and not populations and not requirements.percentage_outputs and not requirements.entity_existence and not requirements.physical_aggregates and not requirements.physical_grouping:
             return []
         for name in {item.entity_id for item, _ in obligations} | {name for name, _ in populations} | {item.entity_id for item in requirements.entity_existence}:
             check_rule_catalog(rules[name], catalog)
+        check_physical_catalog(requirements, {name: {"columns": catalog.table(name).column_names()} for name in catalog.table_names()})
         tree = qualified_tree(sql, catalog)
         scopes = {id(s.expression): s for s in traverse_scope(tree) if isinstance(s.expression, exp.Select)}
         root = scopes.get(id(tree))
         if root is None:
             return ["semantic_shape_unproved"]
         projections = tree.expressions
-        errors = []
+        errors = physical_errors(requirements, root, scopes, catalog)
         expected = projection_count(requirements)
         if expected is not None and len(projections) != expected:
             errors.append("explicit_projection_mismatch")
@@ -736,12 +744,12 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
         # Preserve every individually proven obligation; an unrelated
         # failed requirement is not permission to remove a good one.
         neutral=Requirements(outputs=None,simple_metric=None,percentage_outputs=[],instructions=[])
-        for field in ("entity_counts","guard_counts","entity_existence","percentage_outputs"):
+        for field in ("entity_counts","guard_counts","entity_existence","percentage_outputs","physical_aggregates"):
             for item in getattr(previous,field):
                 single=neutral.model_copy(update={field:[item]})
                 if not semantic_requirement_errors(single,sql,catalog) and item not in getattr(revised,field):
                     raise ValueError("Previously proven obligation removed")
-        for field in ("entity_population","guard_population"):
+        for field in ("entity_population","guard_population","physical_grouping"):
             value=getattr(previous,field)
             if value is not None:
                 single=neutral.model_copy(update={field:value})
@@ -752,7 +760,8 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
             if not semantic_requirement_errors(single,sql,catalog) and len(revised.outputs)!=len(previous.outputs):
                 raise ValueError("Previously proven output shape changed")
     if not (revised.outputs or revised.entity_counts or revised.entity_population or revised.entity_existence
-            or revised.guard_counts or revised.guard_population or revised.percentage_outputs or revised.instructions):
+            or revised.guard_counts or revised.guard_population or revised.percentage_outputs or revised.instructions
+            or revised.physical_aggregates or revised.physical_grouping):
         raise ValueError("Empty replacement contract")
     if semantic_requirement_errors(revised,sql,catalog):
         raise ValueError("Replacement requirements still unproved")

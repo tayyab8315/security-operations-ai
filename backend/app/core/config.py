@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     llm_model_cooldown_seconds: float = 60.0
     sql_approved_queries_enabled: bool = False  # legacy setting; production SQL is always generated
     sql_schema_drift_check: bool = False
+    sql_schema_detailed_drift_check: bool = False  # optional types/indexes comparison
     sql_semantic_review_enabled: bool = True
     routing_scope_review_enabled: bool = True
     sql_independent_planning_enabled: bool = False

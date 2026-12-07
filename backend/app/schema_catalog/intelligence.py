@@ -161,7 +161,7 @@ def check_batch(proposal, batch):
             raise ValueError("Invalid column description")
 
 
-def generate_review_draft(data, *, approved_columns, call):
+def generate_review_draft(data, *, approved_columns, call, previous_data=None, previous_draft=None):
     """One proposal per eligible table; all others explicitly accounted for.
 
     Provider failures abort the draft rather than claiming complete discovery.
@@ -172,7 +172,25 @@ def generate_review_draft(data, *, approved_columns, call):
     inventory = structural_inventory(data)
     visible = provider_inventory(inventory, approved_columns)
     proposals = {}
-    for batch in discovery_batches(visible):
+    reused = set()
+    if (previous_data is None) != (previous_draft is None):
+        raise ValueError("Incremental discovery requires both previous catalog and proposal")
+    if previous_data is not None:
+        old_inventory = structural_inventory(previous_data)
+        old_visible = provider_inventory(old_inventory, approved_columns)
+        if (previous_draft.get("state") != "unconfirmed"
+                or previous_draft.get("schema_digest") != structural_digest(old_inventory)
+                or previous_draft.get("scope_digest") != structural_digest(old_visible)):
+            raise ValueError("Previous proposal binding changed; regenerate full draft")
+        for name, item in visible.items():
+            entry = previous_draft.get("tables", {}).get(name, {})
+            if old_visible.get(name) != item or entry.get("state") != "pending_review":
+                continue
+            meaning = TableMeaning.model_validate(entry.get("proposal"))
+            check_batch(BatchMeaning(tables={name: meaning}), {name: item})
+            proposals[name] = meaning.model_dump()
+            reused.add(name)
+    for batch in discovery_batches({n: item for n, item in visible.items() if n not in reused}):
         result = decide(
             call=call, model=BatchMeaning, stage="table_semantic_discovery",
             messages=[
@@ -195,6 +213,8 @@ def generate_review_draft(data, *, approved_columns, call):
         "scope_digest": structural_digest(visible),
         "table_count": len(inventory),
         "proposed_table_count": len(proposals),
+        "reused_proposal_count": len(reused),
+        "generated_proposal_count": len(proposals) - len(reused),
         "tables": {name: {"state": "pending_review", "proposal": proposals[name]}
                    if name in proposals else {"state": "excluded_from_provider", "proposal": None}
                    for name in inventory},
