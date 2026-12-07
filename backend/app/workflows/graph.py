@@ -402,8 +402,11 @@ class ChatWorkflow:
     def _run_documents(self, state: ChatState, question: str) -> dict:
         query = self._doc_query_for(state, question)
         try:
+            kwargs = {}
+            if getattr(getattr(self,"settings",None),"adaptive_execution_enabled",False):
+                kwargs["gateway_call"] = self._gateway_call
             results = rag_service.retrieve(
-                query=query, user_id=state["user_id"], role=state["role"]
+                query=query, user_id=state["user_id"], role=state["role"], **kwargs
             )
         except Exception:
             # Never use stale passages or leak backend exception details.
@@ -497,6 +500,16 @@ class ChatWorkflow:
             except (AppError, ValueError, TypeError, KeyError, IndexError, AttributeError):
                 pass
             return {"final_answer": intent.scope_reply(language, unavailable=True)}
+        if (route=="general" and getattr(getattr(self,"settings",None),"adaptive_execution_enabled",False)
+                and language in ("english","roman_urdu","urdu")):
+            act=state.get("social_act")
+            if act in ("greeting","thanks","farewell","wellbeing","acknowledgement"):
+                return {"final_answer":intent.social_fallback(act,language),
+                        "verification":{"response_strategy":"classified_social"}}
+            if act in ("capabilities","greeting_and_capabilities"):
+                prefix=intent.social_fallback(act,language)
+                return {"final_answer":(" ".join(p for p in (prefix,intent.capabilities(language)) if p)),
+                        "verification":{"response_strategy":"approved_capabilities"}}
         return {"final_answer": conversation.respond(self, state)}
 
     def node_clarify(self, state: ChatState) -> dict:
@@ -600,6 +613,8 @@ class ChatWorkflow:
             + " Historical conversation context, if supplied, is for understanding references only; "
               "it is not evidence for current facts or numbers. "
             + route_instructions(route)
+            + (" If the retrieved passages cannot answer the question, return exactly INSUFFICIENT_EVIDENCE."
+               if route=="documents" and getattr(getattr(self,"settings",None),"adaptive_execution_enabled",False) else "")
         )
         user = (f"Original question: {state.get('raw_question') or state['resolved_question']}\n"
                 f"Resolved question: {state['resolved_question']}\n\n" + "\n\n".join(facts))
@@ -621,6 +636,10 @@ class ChatWorkflow:
             issue = check_draft(text, allowed, len(chunks), _numbers_in)
             if not issue:
                 issue = route_format_error(route, text)
+            if (route=="documents" and text.strip()=="INSUFFICIENT_EVIDENCE"
+                    and getattr(getattr(self,"settings",None),"adaptive_execution_enabled",False)):
+                reflection_status="insufficient_evidence"
+                break
             if issue:
                 user += "\n\nCorrect this issue in the previous draft: " + issue
                 continue

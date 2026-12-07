@@ -30,7 +30,7 @@ SYSTEM_PROMPT = (
 )
 
 
-def retrieve(*, query: str, user_id: int, role: str, top_k: int | None = None) -> list[dict]:
+def retrieve(*, query: str, user_id: int, role: str, top_k: int | None = None, gateway_call=None) -> list[dict]:
     client = rag_store.get_client()
     settings = get_settings()
     limit = top_k if top_k is not None else settings.rag_top_k
@@ -46,7 +46,8 @@ def retrieve(*, query: str, user_id: int, role: str, top_k: int | None = None) -
     best = max((r.get("dense_score") or 0.0 for r in original), default=0.0)
     if settings.rag_adaptive_enabled and best < settings.rag_min_dense_score:
         try:
-            body = OpenRouterGateway().chat(
+            call = gateway_call or OpenRouterGateway().chat
+            body = call(
                 task="rag", structured=True,
                 messages=[
                     {"role": "system", "content":

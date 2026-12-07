@@ -57,3 +57,57 @@ def test_social_and_metric_path_are_conservative():
     assert eligible_metric(hint,{}, {}) is None
     assert eligible_metric(DataIntent(simple_metric="active_employee_count",dimensions=["role"]),{},metadata) is None
     assert "original_question" in metric_confirmation_messages("How many employees?")[1]["content"]
+
+
+def test_joint_planning_single_catalog_and_required_tables():
+    import json
+    import pytest
+    from app.database.models import Role
+    from app.schema_catalog.service import load_catalog
+    from app.text_to_sql.schema_selection import catalog_input
+    from app.text_to_sql.joint_planning import JointPlan, joint_messages, check_joint
+    cat=load_catalog()
+    metadata=catalog_input(cat,Role.admin)
+    plan=JointPlan.model_validate({"requirements":{"outputs":["vendor count"],"simple_metric":None,
+        "percentage_outputs":[],"instructions":["Count all vendors"],
+        "physical_aggregates":[{"table":"vendors","operation":"count","output_index":0}]},
+        "selection":{"tables":["vendors"],"explicit_projection_count":1}})
+    check_joint(plan,cat,metadata)
+    payload=json.loads(joint_messages("Count vendors",metadata,[],symbolic_enabled=False)[1]["content"])
+    assert set(payload["authorized_catalog"])==set(metadata)
+    with pytest.raises(ValueError):
+        check_joint(plan.model_copy(update={"selection":plan.selection.model_copy(update={"tables":["users"]})}),cat,metadata)
+    with pytest.raises(ValueError):
+        check_joint(plan.model_copy(update={"selection":plan.selection.model_copy(update={"needs_clarification":True})}),cat,metadata)
+
+
+def test_adaptive_social_routing_no_gateway_or_retrieval():
+    from types import SimpleNamespace
+    from app.workflows.graph import ChatWorkflow
+    w=ChatWorkflow.__new__(ChatWorkflow)
+    w.settings=SimpleNamespace(adaptive_execution_enabled=True)
+    w._llm_calls=0
+    def forbidden(**kw):
+        raise AssertionError("A pure greeting must not call the model")
+    w.gateway=SimpleNamespace(chat=forbidden)
+    state={"raw_question":"Hi","resolved_question":"Hi","detected_language":"english"}
+    decision=w.node_supervisor(state)
+    result=w.node_general({**state,**decision})
+    assert decision["route"]=="general" and result["final_answer"]=="Hello! How can I help?"
+    assert w._llm_calls==0
+
+
+def test_document_insufficient_evidence_stops_before_review():
+    from types import SimpleNamespace
+    from app.workflows.graph import ChatWorkflow
+    w=ChatWorkflow.__new__(ChatWorkflow)
+    w.settings=SimpleNamespace(adaptive_execution_enabled=True)
+    calls=[]
+    w._llm_text=lambda **kw:(calls.append(kw["task"]) or "INSUFFICIENT_EVIDENCE")
+    state={"route":"documents","detected_language":"english","resolved_question":"What is the policy?",
+        "doc_result":{"status":"evidence","chunks":[{"title":"Policy","text":"Unrelated evidence","doc_id":1}]},
+        "verification":{"allowed_numbers":[]}}
+    result=w.node_respond(state)
+    assert calls==["response"]
+    assert result["verification"]["reflection_status"]=="insufficient_evidence"
+    assert not result["citations"]

@@ -54,6 +54,7 @@ from app.company.registry import get_company_profile
 from app.auth.row_policy import row_scope_ok, scope_columns
 from app.workflows.interpretation import INTERPRETATION_RULES
 from app.workflows.adaptive import eligible_metric, MetricConfirmation, metric_confirmation_messages
+from app.text_to_sql.joint_planning import JointPlan, joint_messages, check_joint
 
 MAX_CORRECTIONS = 2
 
@@ -375,7 +376,25 @@ class TextToSQLEngine:
                         return outcome
                     # Invalid or nonmatching confirmation falls back to full planning.
                     extraction_codes=list(exc.codes)
-        if compact_metric is None and getattr(self.settings, "sql_semantic_requirements_enabled", True):
+        joint = None
+        if (compact_metric is None and intent_metric is None
+                and getattr(self.settings,"adaptive_execution_enabled",False)
+                and getattr(self.settings,"sql_joint_planning_enabled",False)
+                and getattr(self.settings,"sql_semantic_requirements_enabled",True)
+                and not (previous_questions or previous_clarification or conversation_context)):
+            try:
+                joint=decide(call=lambda prompt:self._call_llm(prompt,task="planning"),
+                    messages=joint_messages(question,metadata,all_definitions,symbolic_enabled=symbolic_enabled,**context),
+                    model=JointPlan,stage="joint_planning",check=lambda value:check_joint(value,self.catalog,metadata)).value
+                requirements=joint.requirements
+                requirement_status="joint_planned"
+            except DecisionFailure as exc:
+                if exc.category=="provider_error":
+                    outcome.error="Joint planning provider unavailable."
+                    outcome.verification={"failure_stage":"provider_error","failure_codes":list(exc.codes)}
+                    return outcome
+                extraction_codes=list(exc.codes)
+        if compact_metric is None and joint is None and getattr(self.settings, "sql_semantic_requirements_enabled", True):
             try:
                 extracted = decide(call=lambda prompt: self._call_llm(prompt, task="planning"),
                     messages=requirement_messages(question, original_question=original_question,
@@ -430,6 +449,9 @@ class TextToSQLEngine:
                     decision=Selection(tables=METRICS[compact_metric]["required_tables"],
                         simple_metric=compact_metric,explicit_projection_count=1)
                     selection_recovery="compact_metric"
+                elif joint is not None:
+                    decision=joint.selection
+                    selection_recovery="joint_planning"
                 else:
                     decision = select_schema(selection_messages(question, metadata, all_definitions, symbolic_enabled=symbolic_enabled, requirements=requirement_payload, **context))
             except DecisionFailure as first:
