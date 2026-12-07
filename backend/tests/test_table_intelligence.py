@@ -89,3 +89,13 @@ def test_proposals_cover_all_eligible_tables_and_never_activate():
 def test_incomplete_proposal_rejected():
     with pytest.raises(ValueError, match="every supplied table"):
         check_batch(BatchMeaning(tables={}), {"orders": {"columns": {"id": {}}}})
+
+
+def test_bundled_catalog_all_tables_and_relationships():
+    from pathlib import Path
+    source = Path(__file__).resolve().parents[2] / "docs/schema_catalog.json"
+    data = json.loads(source.read_text(encoding="utf-8"))
+    inv = structural_inventory(data)
+    assert set(inv) == {t["name"] for t in data["tables"]}
+    assert len(inv) == data["table_count"]
+    assert sum(len(t["foreign_keys"]) for t in inv.values()) == data["foreign_key_count"]
