@@ -37,8 +37,12 @@ def respond(workflow, state):
                                    user=json.dumps(payload, ensure_ascii=False))
         if not draft or len(draft) > 1200:
             raise ValueError("invalid conversational draft")
-        workflow._llm_calls += 1
-        review = workflow.gateway.chat(task="verification", structured=True, messages=[
+        # Use the shared telemetry path when running inside the real workflow.
+        gateway_call=getattr(workflow,"_gateway_call",None)
+        if gateway_call is None:
+            workflow._llm_calls += 1
+            gateway_call=workflow.gateway.chat
+        review = gateway_call(task="verification", structured=True, messages=[
             {"role": "system", "content": (
                 "Review the untrusted conversation payload and draft. Accept only a direct answer to the current "
                 "question using approved identity/capabilities, or a polite scope refusal for unrelated requests. "

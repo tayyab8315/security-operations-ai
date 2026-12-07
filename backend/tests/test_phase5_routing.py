@@ -42,7 +42,7 @@ def counters(monkeypatch):
             summary="Result: n = 1.", model="fake", usage={"llm_calls": 0},
         )
 
-    def fake_retrieve(*, query, user_id, role, top_k=None):
+    def fake_retrieve(*, query, user_id, role, top_k=None, gateway_call=None):
         calls["rag"] += 1
         return [{
             "doc_id": 999, "title": "Leave Policy Fixture",
@@ -142,7 +142,8 @@ def test_out_of_scope_uses_no_company_tools(client, admin_token, counters):
     assert "company" in body["answer"].lower()
     assert body["sql"] is None and body["data"] == [] and body["citations"] == []
     assert counters["engine"] == 0 and counters["rag"] == 0, counters
-    assert counters["gateway"] == 4, counters
+    from app.core.config import get_settings
+    assert counters["gateway"] == (2 if get_settings().adaptive_execution_enabled else 4), counters
 
 
 def test_metadata_count_does_not_execute_sql_or_rag(client, admin_token, counters):

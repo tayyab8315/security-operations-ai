@@ -75,7 +75,7 @@ def test_engine_repeated_rejected_candidate_is_not_reviewed_or_executed_again(mo
     def forbidden(sql):
         pytest.fail("A rejected candidate must never execute")
     monkeypatch.setattr(engine,"execute_sql",forbidden)
-    settings=get_settings().model_copy(update={"sql_symbolic_enabled":False,"sql_independent_planning_enabled":False})
+    settings=get_settings().model_copy(update={"sql_symbolic_enabled":False,"sql_independent_planning_enabled":False,"sql_joint_planning_enabled":False})
     out=engine.TextToSQLEngine(settings=settings,gateway=Gateway()).ask("List role codes",role=Role.admin)
     assert out.status=="error"
     assert calls.count("verification")==1
@@ -106,7 +106,7 @@ def test_plan_tables_are_advisory_after_sql_validation(monkeypatch):
         executed.append(sql)
         return SimpleNamespace(rows=[{"role_code":"guard"}],columns=["role_code"],truncated=False,row_count=1)
     monkeypatch.setattr(engine,"execute_sql",execute)
-    settings=get_settings().model_copy(update={"sql_symbolic_enabled":False,"sql_independent_planning_enabled":False})
+    settings=get_settings().model_copy(update={"sql_symbolic_enabled":False,"sql_independent_planning_enabled":False,"sql_joint_planning_enabled":False})
     out=engine.TextToSQLEngine(settings=settings,gateway=Gateway()).ask("List role codes",role=Role.admin)
     assert out.status=="ok"
     assert out.plan["tables"]==["roles"]
