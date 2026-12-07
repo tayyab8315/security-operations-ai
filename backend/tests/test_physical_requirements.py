@@ -128,3 +128,11 @@ def test_direct_projection_cte_measure_not_deduplicated_source():
     assert not errs(r,good)
     assert errs(r,good.replace("SELECT price AS","SELECT DISTINCT price AS"))
     assert errs(r,good.replace("SELECT price AS","SELECT price*2 AS"))
+
+
+def test_root_comparison_proves_nonnull_without_extra_filter():
+    r=requirements(physical_predicates=[{"table":"widgets","column":"price","operator":"not_null"}])
+    assert not errs(r,"SELECT id FROM widgets WHERE price > (SELECT AVG(price) FROM widgets)")
+    assert errs(r,"SELECT id FROM widgets WHERE price > 10 OR kind='A'")
+    assert errs(r,"SELECT id FROM widgets WHERE COALESCE(price,100)>10")
+    assert errs(r,"SELECT id FROM widgets WHERE price <=> NULL")

@@ -39,6 +39,7 @@ import httpx
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError, NotConfiguredError
+from app.llm.budget import bounded_timeout, remaining_seconds, check_retry_delay
 from app.core.logging import get_logger
 
 log = get_logger("llm.gateway")
@@ -234,8 +235,9 @@ class OpenRouterGateway:
         last_exc: Exception | None = None
         for attempt in range(endpoint.max_retries + 1):
             try:
-                with httpx.Client(timeout=endpoint.timeout_seconds) as client:
+                with httpx.Client(timeout=bounded_timeout(endpoint.timeout_seconds)) as client:
                     resp = client.post(url, json=payload, headers=headers)
+                remaining_seconds()
                 if resp.status_code == 429 or resp.status_code >= 500:
                     raise _TransientError(
                         f"{provider} transient error: HTTP {resp.status_code}"
@@ -257,12 +259,14 @@ class OpenRouterGateway:
             except _TransientError as exc:
                 last_exc = exc
                 if attempt < endpoint.max_retries:
+                    check_retry_delay(2**attempt)
                     time.sleep(2**attempt)
             except httpx.HTTPError as exc:
                 last_exc = _TransientError(
                     f"{provider} transport error: {type(exc).__name__}"
                 )
                 if attempt < endpoint.max_retries:
+                    check_retry_delay(2**attempt)
                     time.sleep(2**attempt)
         assert last_exc is not None
         raise last_exc
@@ -293,6 +297,7 @@ class OpenRouterGateway:
                    else self.settings.openrouter_fallback_models)
             models = list(dict.fromkeys([primary] + [m.strip() for m in raw.split(",") if m.strip()]))[:4]
             for model in models:
+                remaining_seconds()
                 key = (provider, model)
                 if self._cooldowns.get(key, 0) > time.monotonic():
                     continue
