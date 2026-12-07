@@ -34,3 +34,19 @@ def test_parent_measure_fanout_rejected():
             "WHERE EXISTS (SELECT 1 FROM shift_assignments sa WHERE sa.shift_id = s.shift_id)")
     assert not validate_sql(bad, Role.admin).ok
     assert validate_sql(good, Role.admin).ok
+
+
+def test_filtered_measure_lookup_requires_governing_predicate():
+    from sqlglot import parse_one
+    from app.schema_catalog.service import load_catalog
+    from app.text_to_sql.correctness import filtered_measure_errors
+    sql = ("SELECT u.user_id,SUM(b.balance_days) FROM users u "
+           "LEFT JOIN leave_balances b ON b.user_id=u.user_id "
+           "LEFT JOIN leave_types t ON t.leave_type_id=b.leave_type_id AND t.code='annual' "
+           "GROUP BY u.user_id")
+    def errors(s):
+        return filtered_measure_errors(parse_one(s, read="mysql"), load_catalog())
+    assert errors(sql) == ["filtered_left_join_measure_unproved"]
+    assert not errors(sql.replace("SUM(b.balance_days)", "SUM(CASE WHEN t.leave_type_id IS NOT NULL THEN b.balance_days ELSE 0 END)"))
+    assert not errors(sql.replace("LEFT JOIN leave_types", "JOIN leave_types"))
+    assert not errors(sql.replace(" GROUP BY", " WHERE t.leave_type_id IS NOT NULL GROUP BY"))

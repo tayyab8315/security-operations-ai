@@ -23,7 +23,7 @@ from app.company.binding import validate_deployment_binding
 from app.core.config import get_settings
 
 APP_TABLES={"users_app","role_permissions_app","audit_log","documents",
-            "conversations","chat_messages","document_chunks"}
+            "conversations","chat_messages","document_chunks","semantic_table_revisions"}
 CHECKPOINT_TABLES={"checkpoints","checkpoint_blobs","checkpoint_writes","checkpoint_migrations"}
 MARKER="company_deployment_binding"
 REDIS_KEY="company:deployment:binding"

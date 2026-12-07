@@ -82,3 +82,25 @@ entity ID for an ordinary physical table. Complex arithmetic, multi-table
 grouping and unsupported shapes still use the existing dynamic SQL path,
 with independent review. The semantic requirements proof/recovery upgrade
 remains a separate increment; this change alone does not establish accuracy.
+
+
+## Increment 3: conservative semantic proof and fault-specific recovery
+
+Independent requirements extraction receives the authorized schema. The
+validator now proves positive existence using a complete FK-connected inner
+join path as well as correlated EXISTS, and recognizes zero/NULL-fallback CASE
+percentage units. These proofs do not establish arbitrary query equivalence,
+root grain or denominator correctness. A filtered LEFT JOIN to a parent
+lookup cannot establish eligibility of a bare SUM/AVG on a prior child;
+isolate independent aggregates or use a governed measure instead. This
+conservative check can require rewriting otherwise valid mixed-purpose SQL.
+
+A failed replacement contract can receive one independent, structured
+reconciliation against the original question, with fresh deterministic proof
+and preservation of individually proven obligations. Distinct candidate
+conflicts are bounded; repeated identical conflicts do not call the reviewer
+again. Security checks, approved filters and row scope remain mandatory.
+The factory-pilot application table allowlist includes the metadata migration.
+
+Generic typed physical-table obligations, full lineage and grain proof, richer
+benchmark coverage and live accuracy verification remain future increments.

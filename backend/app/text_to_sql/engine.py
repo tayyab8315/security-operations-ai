@@ -45,7 +45,7 @@ from app.text_to_sql.requirements import (
     Requirements, requirement_messages, semantic_requirement_errors, check_registered_requirements, projection_count as required_projection_count, validate_reviewed_repair,
 )
 from app.text_to_sql.validator import validate_sql
-from app.text_to_sql.correctness import semantic_count_errors, aggregate_lineage_errors
+from app.text_to_sql.correctness import semantic_count_errors, aggregate_lineage_errors, filtered_measure_errors
 from app.semantic_layer.metrics import DataIntent, METRICS
 from app.company.registry import get_company_profile
 from app.auth.row_policy import row_scope_ok, scope_columns
@@ -324,7 +324,7 @@ class TextToSQLEngine:
                 extracted = decide(call=lambda prompt: self._call_llm(prompt, task="planning"),
                     messages=requirement_messages(question, original_question=original_question,
                         previous_questions=previous_questions or [], previous_clarification=previous_clarification,
-                        definitions=all_definitions, conversation_context=conversation_context),
+                        definitions=all_definitions, conversation_context=conversation_context, authorized_catalog=metadata),
                     model=Requirements, stage="semantic_requirements", check=check_registered_requirements)
                 requirements = extracted.value
                 requirement_status = "repaired" if extracted.repaired else "extracted"
@@ -469,7 +469,8 @@ class TextToSQLEngine:
                 planning_hint = ""
         pending = []
         diagnostic = None
-        conflict_review_used = False
+        conflict_reviews = set()
+        independent_repair_used = False
         for attempt in range(MAX_CORRECTIONS + 1):
             if diagnostic is not None:
                 diagnostic.update(stage=failure_stage, codes=list(failure_codes))
@@ -586,21 +587,27 @@ class TextToSQLEngine:
                 correction = ("Independent requirements not proven: " + "; ".join(obligation_errors)
                               + ". Check entity IDs, correct output indices, FK identity, count scope, "
                                 "population eligibility, correlation and arithmetic. Do not repeat rejected SQL.")
-                if conflict_review_used or requirement_status == "disabled":
+                conflict_key = (sql, json.dumps(requirement_payload, sort_keys=True))
+                if conflict_key in conflict_reviews or len(conflict_reviews) >= 2 or requirement_status == "disabled":
                     continue
                 # Defer ONLY advisory-contract disagreement to the existing
                 # reviewer. Hard rules and authorization below still run.
             from app.text_to_sql.correctness import synthetic_status_errors
             rule_errors = (semantic_count_errors(locked_metric, sql)
                            + synthetic_status_errors(sql, SYNTHETIC_STATUS_COLUMNS)
-                           + aggregate_lineage_errors(sqlglot.parse_one(sql, read="mysql"), self.catalog))
+                           + aggregate_lineage_errors(sqlglot.parse_one(sql, read="mysql"), self.catalog)
+                           + filtered_measure_errors(sqlglot.parse_one(sql, read="mysql"), self.catalog))
             if rule_errors:
-                correction = "; ".join(rule_errors)
+                failure_codes = list(dict.fromkeys(failure_codes + ["hard_semantic_rule_failed"] +
+                    (["filtered_left_join_measure_unproved"] if "filtered_left_join_measure_unproved" in rule_errors else [])))
+                correction = "; ".join(rule_errors).replace("filtered_left_join_measure_unproved", "A bare SUM/AVG on the child is not restricted by a filtered LEFT JOIN parent lookup. Use a conditional measure, a filtered subquery, or isolate independent aggregates.")
                 continue
             if plan.tables and set(t.casefold() for t in plan.tables) != set(validation.tables):
+                failure_codes = ["plan_table_mismatch"]
                 correction = "plan tables must exactly match physical SQL tables"
                 continue
             if not set(validation.tables).issubset(view):
+                failure_codes = ["selected_schema_mismatch"]
                 correction = "SQL references tables outside the provided authorized schema."
                 continue
 
@@ -615,7 +622,7 @@ class TextToSQLEngine:
             failure_stage = "semantic_review"
             review_context = ""
             if obligation_errors:
-                conflict_review_used = True
+                conflict_reviews.add(conflict_key)
                 review_context = (
                     "\nThe deterministic requirement checker could not prove these advisory obligations: "
                     + json.dumps(obligation_errors)
@@ -687,6 +694,7 @@ class TextToSQLEngine:
                 if diagnostic is not None:
                     diagnostic["review_reason"] = _sanitize_error(str(review.get("reason","")))
                 if not accepted:
+                    failure_codes = list(dict.fromkeys(failure_codes + ["independent_review_rejected"]))
                     correction = "Independent SQL review rejected candidate: " + _sanitize_error(str(review.get("reason", "")))
                     # The reviewer found a SQL defect, not grounds to
                     # relax the contract. Keep the actual obligations.
@@ -697,9 +705,33 @@ class TextToSQLEngine:
                         revised = validate_reviewed_repair(review, requirements, sql, self.catalog,
                                                            locked_metric=locked_metric)
                     except (ValueError,TypeError,KeyError,AttributeError):
-                        failure_codes = list(dict.fromkeys(obligation_errors+["requirement_conflict_unresolved"]))
-                        correction = "Requirement conflict unresolved; generate a candidate that proves the original contract."
-                        continue
+                        # A reviewer may accept SQL but return a malformed or
+                        # incomplete replacement. Reconcile the contract itself
+                        # once, independently, before wasting another SQL attempt.
+                        revised = None
+                        if not independent_repair_used:
+                            independent_repair_used = True
+                            try:
+                                from app.text_to_sql.recovery import reconcile_requirements
+                                revised, reason = reconcile_requirements(
+                                    call=lambda prompt: self._call_llm(prompt, task="verification"),
+                                    question=question, context=context, sql=sql, schema=schema_text,
+                                    definitions=definitions, previous=requirements, codes=obligation_errors,
+                                    catalog=self.catalog, locked_metric=locked_metric,
+                                )
+                                review = {**review, "correction_reason": reason}
+                                if diagnostic is not None:
+                                    diagnostic["contract_recovery"] = "independent_reconciliation"
+                            except (DecisionFailure, ValueError, TypeError, KeyError, AttributeError) as exc:
+                                failure_codes = list(dict.fromkeys(obligation_errors + ["requirement_reconciliation_failed"]))
+                                if isinstance(exc, DecisionFailure) and exc.category == "provider_error":
+                                    failure_stage = "provider_error"
+                                    outcome.error = "Independent requirement reconciliation unavailable; query not executed."
+                                    break
+                        if revised is None:
+                            failure_codes = list(dict.fromkeys(failure_codes + ["requirement_conflict_unresolved"]))
+                            correction = "Requirement conflict unresolved. Produce a different SQL formulation that proves the original contract; do not weaken obligations."
+                            continue
                     requirements = revised
                     requirement_payload = revised.model_dump()
                     projection_count = required_projection_count(revised)
@@ -731,7 +763,7 @@ class TextToSQLEngine:
                 "schema_selection_recovery": selection_recovery,
                 "semantic_obligation_check": "passed" if requirements is not None else "disabled",
                 "explicit_projection_count": projection_count,
-                "aggregate_lineage_check": "direct_filtered_left_join",
+                "aggregate_lineage_check": "direct_filtered_left_join_counts_and_measures",
                 "result_check": "shape_and_truncation",
                 "access_and_declared_joins_checked": True})
             if not verification["verified"]:

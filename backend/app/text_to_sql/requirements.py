@@ -127,7 +127,7 @@ SYSTEM = (
     "not the entity being counted or searched in a subquery. Use null unless the approved entity describes the outer population exactly. "
     "entity_existence: use for explicit presence/absence of an approved eligible entity related to the returned rows, "
     "with negated=true for absence. Not for an event related to a root entity unless the event itself is registered. "
-    "Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
+    "Ordinary physical-table questions are supported even without a registered business entity. Use the authorized catalog to distinguish physical rows, attributes and registered business entities. Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
     "For absence of a related record, use the record entity, not a positively related owner entity, when the record is registered. "
     "When the same table is used in multiple roles, describe the returned/grouped population rather than the joined measurement. "
     "For a percentage, do not confuse its numerator population with its output population. "
@@ -143,7 +143,7 @@ SYSTEM = (
 )
 
 
-def requirement_messages(question, *, original_question, previous_questions, previous_clarification, definitions=None, entity_rules=None, conversation_context=None):
+def requirement_messages(question, *, original_question, previous_questions, previous_clarification, definitions=None, entity_rules=None, conversation_context=None, authorized_catalog=None):
     return [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": json.dumps({
                 "original_question": original_question, "resolved_question": question,
@@ -152,6 +152,7 @@ def requirement_messages(question, *, original_question, previous_questions, pre
                 "conversation_context": conversation_context or {},
                 "confirmed_metrics": METRICS,
                 "approved_entities": rule_payload(entity_rules),
+                "authorized_catalog": authorized_catalog or {},
                 "business_definitions": definitions or [],
             }, ensure_ascii=False)}]
 
@@ -510,11 +511,32 @@ def _scaled_operand(node, scope, scopes):
     return None, scope
 
 
+def _percentage_core(node, scope, scopes):
+    """Peel a single CASE with a zero/NULL fallback for unit checking.
+
+    This proves only scale, not correctness of the guard condition. The
+    independent reviewer must still verify denominator and zero semantics.
+    """
+    core, scope = _projection_expression(node, scope, scopes)
+    if isinstance(core, exp.Case) and core.this is None:
+        branches = core.args.get("ifs") or []
+        default = core.args.get("default")
+        if len(branches) == 1:
+            value = branches[0].args.get("true")
+            def fallback(x):
+                return x is None or isinstance(x, exp.Null) or _numeric(x, 0)
+            if fallback(value) and default is not None and not fallback(default):
+                return _projection_expression(default, scope, scopes)
+            if fallback(default) and value is not None and not fallback(value):
+                return _projection_expression(value, scope, scopes)
+    return core, scope
+
+
 def _percentage_scaled(node, scope, scopes):
     # Prove scaling of the fraction, not an arbitrary x100 somewhere
     # inside a denominator or a sibling expression. This is deliberately
     # a unit check, not proof of the numerator and denominator semantics.
-    core, scope = _projection_expression(node, scope, scopes)
+    core, scope = _percentage_core(node, scope, scopes)
     if isinstance(core, exp.Div):
         numerator, _ = _scaled_operand(core.this, scope, scopes)
         denominator, _ = _scaled_operand(core.expression, scope, scopes)
@@ -524,9 +546,43 @@ def _percentage_scaled(node, scope, scopes):
     return isinstance(fraction, (exp.Div, exp.Avg))
 
 
-def _existence_ok(root, scopes, obligation, rule, catalog):
-    """Conservative proof of a mandatory correlated EXISTS/NOT EXISTS."""
+def _inner_join_existence(root, rule, catalog):
+    """Positive existence via an FK-connected mandatory inner join path.
+
+    Does not prove root grain, DISTINCT, or absence; those are separate
+    obligations. A nullable or unrelated joined row cannot prove existence.
+    """
     from app.text_to_sql.correctness import key_pairs
+    sources = physical(root)
+    if len(sources) != len(root.selected_sources):
+        return False
+    joins = root.expression.args.get("joins") or []
+    joined = {j.this.alias_or_name.lower() for j in joins}
+    initial = set(sources) - joined
+    if len(initial) != 1:
+        return False
+    connected = set(initial)
+    for join in joins:
+        right = join.this.alias_or_name.lower()
+        if right not in sources or _side(join) not in ("", "INNER"):
+            continue
+        if str(join.args.get("kind") or "").upper() not in ("", "INNER"):
+            continue
+        conditions = _on(join)
+        if any(all(_equal_keys(conditions, left, a, right, b) for a, b in pairs)
+               for left in connected
+               for pairs in key_pairs(catalog, sources[left], sources[right]) if pairs):
+            connected.add(right)
+    return any(alias not in initial and sources[alias] == rule.table
+               and not _nullable(root, alias) and _eligible(root, alias, rule)
+               and _related_ok(root, alias, rule) for alias in connected)
+
+
+def _existence_ok(root, scopes, obligation, rule, catalog):
+    """Prove positive mandatory joins or correlated EXISTS/NOT EXISTS."""
+    from app.text_to_sql.correctness import key_pairs
+    if not obligation.negated and _inner_join_existence(root, rule, catalog):
+        return True
     for predicate in _where(root):
         node = predicate
         negated = isinstance(node, exp.Not)
@@ -596,7 +652,7 @@ def _population_ok(scope, rule, scopes, seen=None):
 def _count_component(node,scope,scopes,component):
     if component=="whole":
         return node,scope
-    core,owner=_projection_expression(node,scope,scopes)
+    core,owner=_percentage_core(node,scope,scopes)
     if isinstance(core,exp.Mul):
         part,owner=_scaled_operand(core,owner,scopes)
         core,owner=_projection_expression(part,owner,scopes)
