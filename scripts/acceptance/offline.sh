@@ -9,7 +9,7 @@ export BUSINESS_DB_NAME=a_ashfaque_dev
 export OPENROUTER_API_KEY="" GEMINI_API_KEY=""
 python -m compileall -q backend/app backend/tests scripts/acceptance
 PYTHONPATH=backend python -m pytest -q \
- backend/tests/test_company_profile.py backend/tests/test_company_discovery.py \
+ backend/tests/test_company_profile.py backend/tests/test_company_discovery.py backend/tests/test_table_intelligence.py \
  backend/tests/test_generic_entities.py backend/tests/test_semantic_requirements.py \
  backend/tests/test_symbolic.py backend/tests/test_semantic_onboarding.py \
  backend/tests/test_company_preflight.py backend/tests/test_company_binding.py \

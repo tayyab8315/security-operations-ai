@@ -1,0 +1,91 @@
+import json
+
+import pytest
+
+from app.schema_catalog.intelligence import (
+    BatchMeaning, check_batch, discovery_batches, generate_review_draft,
+    provider_inventory, structural_digest, structural_inventory,
+)
+
+
+def fixture():
+    return {"tables": [
+        {"name": "orders", "primary_key": ["id"], "columns": [
+            {"name": "id", "type": "INT", "nullable": False},
+            {"name": "api_key", "type": "TEXT", "default": "PRIVATE_VALUE"},
+            {"name": "salary", "type": "DECIMAL", "sensitive": {"sensitive": True}},
+        ]},
+        {"name": "items", "primary_key": ["order_id", "line"], "columns": [
+            {"name": "order_id", "type": "INT"}, {"name": "line", "type": "INT"},
+        ], "foreign_keys": [{"columns": [{"column": "order_id", "referenced_table": "orders", "referenced_column": "id"}]}]},
+        {"name": "events", "columns": [{"name": "event", "type": "TEXT"}]},
+        {"name": "api_tokens", "columns": [{"name": "id", "type": "INT"}]},
+    ]}
+
+
+def test_inventory_preserves_composite_and_keyless_tables():
+    data = fixture()
+    inv = structural_inventory(data)
+    assert len(inv) == 4
+    assert inv["items"]["primary_key"] == ["order_id", "line"]
+    assert inv["items"]["identity_kind"] == "composite"
+    assert inv["events"]["identity_kind"] == "keyless"
+    assert "PRIVATE_VALUE" not in json.dumps(inv)
+    assert structural_digest(inv) == structural_digest(structural_inventory({"tables": list(reversed(data["tables"]))}))
+    data["tables"][0]["columns"][0]["type"] = "BIGINT"
+    assert structural_digest(inv) != structural_digest(structural_inventory(data))
+
+
+def test_provider_visibility_is_explicit_and_secret_free():
+    inv = structural_inventory(fixture())
+    approved = {name: set(spec["columns"]) for name, spec in inv.items()}
+    visible = provider_inventory(inv, approved)
+    assert "api_tokens" not in visible
+    assert set(visible["orders"]["columns"]) == {"id"}
+    assert visible["items"]["primary_key"] == ["order_id", "line"]
+    assert len(visible["items"]["foreign_keys"]) == 1
+    visible = provider_inventory(inv, {"items": {"line"}})
+    assert visible["items"]["primary_key"] == []
+    assert visible["items"]["identity_kind"] == "unavailable"
+    assert visible["items"]["foreign_keys"] == []
+
+
+def test_batches_cover_every_table_without_truncation():
+    data = {"tables": [{"name": f"table_{i}", "columns": [{"name": "id", "type": "INT"}]}
+                       for i in range(101)]}
+    inv = structural_inventory(data)
+    visible = provider_inventory(inv, {name: {"id"} for name in inv})
+    batches = list(discovery_batches(visible))
+    assert len(batches) == 26
+    assert sum(len(b) for b in batches) == 101
+    assert set().union(*(set(b) for b in batches)) == set(inv)
+    with pytest.raises(ValueError, match="exceeds"):
+        list(discovery_batches(visible, max_chars=10))
+
+
+def test_proposals_cover_all_eligible_tables_and_never_activate():
+    data = fixture()
+    inv = structural_inventory(data)
+    calls = []
+    def call(messages):
+        batch = json.loads(messages[-1]["content"])
+        calls.append(batch)
+        assert "api_key" not in messages[-1]["content"]
+        assert "salary" not in messages[-1]["content"]
+        assert "PRIVATE_VALUE" not in messages[-1]["content"]
+        meanings = {name: {"business_meaning": "Proposed purpose", "row_grain": "Unconfirmed",
+                           "column_meanings": {c: "Proposed meaning" for c in spec["columns"]},
+                           "synonyms": [], "review_questions": ["Confirm meaning?"]}
+                    for name, spec in batch.items()}
+        return {"choices": [{"message": {"content": json.dumps({"tables": meanings})}}]}
+    draft = generate_review_draft(data, approved_columns={n: set(s["columns"]) for n, s in inv.items()}, call=call)
+    assert draft["state"] == "unconfirmed"
+    assert draft["table_count"] == 4 and draft["proposed_table_count"] == 3
+    assert draft["tables"]["api_tokens"]["state"] == "excluded_from_provider"
+    assert draft["tables"]["items"]["state"] == "pending_review"
+    assert calls
+
+
+def test_incomplete_proposal_rejected():
+    with pytest.raises(ValueError, match="every supplied table"):
+        check_batch(BatchMeaning(tables={}), {"orders": {"columns": {"id": {}}}})
