@@ -383,3 +383,5 @@ origins cannot be resolved still need independent semantic review. The
 parent-aggregate check now uses declared complete unique keys rather than
 column KEY flags. These checks cover supported shapes, not arbitrary SQL
 equivalence.
+
+The scripted LangGraph regression also covers an English request followed by a Spanish projection change and a Roman Urdu date correction. It checks the preserved site/date constraints and current language routing, not live language-model understanding or translation quality.
