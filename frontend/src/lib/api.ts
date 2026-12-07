@@ -27,6 +27,24 @@ export interface CandidateDetail {
   proposal: { business_domains: string[]; entities: Record<string, { rule: unknown }>; metric_entities: Record<string, string>; review_questions: string[] } | null
 }
 
+export interface TableMeaning {
+  business_meaning: string
+  row_grain: string
+  column_meanings: Record<string, string>
+  synonyms: string[]
+  review_questions: string[]
+}
+export interface IntelligenceStatus {
+  binding: { company_id: string; profile_version: number; schema_digest: string; scope_digest: string }
+  visible_table_count: number
+  latest_revision: number
+  active_table_count: number
+  runtime_enabled: boolean
+  proposal_digest: string | null
+  proposal_error: boolean
+  tables: Record<string, TableMeaning>
+  history: Array<{ revision: number; table_count: number; created_at: string; rollback_allowed: boolean; rollback_from: number | null }>
+}
 export interface Me {
   id: number
   email: string
@@ -204,6 +222,11 @@ export const api = {
   },
   me: () => request<Me>('/api/auth/me'),
   companyContext: () => request<CompanyContext>('/api/company/context'),
+  databaseIntelligence: () => request<IntelligenceStatus>('/api/admin/database-intelligence'),
+  publishTableReview: (body: Record<string, unknown>) =>
+    request<{revision: number; table_count: number}>('/api/admin/database-intelligence/publish', {method: 'POST', body: JSON.stringify(body)}),
+  rollbackTableReview: (body: Record<string, unknown>) =>
+    request<{revision: number; table_count: number}>('/api/admin/database-intelligence/rollback', {method: 'POST', body: JSON.stringify(body)}),
   companyCandidates: () => request<{ candidates: CompanyCandidate[] }>('/api/company/candidates'),
   companyCandidate: (id: string) => request<CandidateDetail>('/api/company/candidates/' + encodeURIComponent(id)),
   reviewCompanyCandidate: (id: string, body: Record<string, unknown>) =>

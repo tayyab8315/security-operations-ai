@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, ROLES } from '../lib/api'
 import { useAuth } from '../lib/auth'
 import Documents from './Documents'
+import DatabaseIntelligence from './DatabaseIntelligence'
 
 const PAGE_SIZE = 25
 
@@ -339,6 +340,7 @@ export default function Admin() {
     <div>
       <UsersSection />
       <div className="page" style={{ paddingTop: 0 }}>
+        <DatabaseIntelligence />
         <RolePermissionsSection />
         <AuditSection />
       </div>

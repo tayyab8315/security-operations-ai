@@ -149,3 +149,22 @@ Use the exact previous catalog and proposal of the same company. A previous
 scope mismatch requires fresh generation; a matching previous proposal is
 still unconfirmed, never automatically published. Live database tests and
 full all-table benchmark validation are separate gates.
+
+
+## Increment 5: authorized relationship graph and administrative review
+
+Schema selection uses complete visible FK groups and expands only unique
+shortest table paths; multiple equal-length paths are not silently chosen.
+The model still sees the full authorized compact catalog and must select the
+business-correct relationship. Optional SEMANTIC_SCHEMA_RANK_ENABLED=true
+adds local embedding-ranked hints, including approved descriptions, without
+excluding tables or depending on a fixed synonym map.
+
+Enable SEMANTIC_TABLE_REVIEW_UI_ENABLED=true after applying the application
+database migration. The Admin portal's Database Intelligence section loads
+the current operator-generated proposal, permits per-table editing and
+explicit confirmation, publishes immutable revisions with audit records,
+and rolls back only to the current schema/scope. Publication replaces the
+descriptive snapshot with the selected tables. The operator still generates
+proposals and approves schema/grants separately; this UI cannot alter either.
+SEMANTIC_TABLE_REGISTRY_ENABLED=true separately enables admin runtime hints.

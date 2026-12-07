@@ -103,6 +103,8 @@ class Settings(BaseSettings):
     company_pilot_enabled: bool = False  # separate, operator-prepared admin-only deployment
     company_onboarding_ui_enabled: bool = False  # explicit operator opt-in for private drafts
     schema_catalog_path: str = "docs/schema_catalog.json"
+    semantic_table_review_ui_enabled: bool = False  # explicitly enable current-company review
+    semantic_schema_rank_enabled: bool = False  # optional local embedding hints, no hard pruning
     semantic_table_registry_enabled: bool = False  # reviewed descriptive hints; admin-only initially
     schema_semantic_enabled: bool = True
     schema_min_semantic_score: float = 0.30

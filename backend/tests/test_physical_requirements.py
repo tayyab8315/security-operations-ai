@@ -16,7 +16,7 @@ def catalog():
 
 
 def requirements(**kw):
-    return Requirements(outputs=None, simple_metric=None, percentage_outputs=[], instructions=[], **kw)
+    return Requirements(**({"outputs": None, "simple_metric": None, "percentage_outputs": [], "instructions": []} | kw))
 
 
 def errs(r, sql):

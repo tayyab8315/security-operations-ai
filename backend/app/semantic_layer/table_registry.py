@@ -4,7 +4,7 @@ import hashlib
 import json
 from datetime import datetime, timezone
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from sqlalchemy import select
 
 from app.database.models import SemanticTableRevision
@@ -34,7 +34,7 @@ class ReviewInput(BaseModel):
     scope_digest: str
     proposal_digest: str
     expected_revision: int = Field(ge=0)
-    confirmed: bool
+    confirmed: StrictBool
     tables: dict[str, TableMeaning]
 
 

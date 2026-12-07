@@ -126,8 +126,12 @@ class Catalog:
             }
         for name, spec in view.items():
             info = self.table(name)
-            spec["composite_keys"] = [g for g in info.foreign_key_groups
-                if len(g) > 1 and all(fk in spec["foreign_keys"] for fk in g)] if info else []
+            groups = (info.foreign_key_groups or [[fk] for fk in info.foreign_keys]) if info else []
+            complete = [g for g in groups if g and all(fk in spec["foreign_keys"] for fk in g)]
+            spec["foreign_keys"] = [fk for group in complete for fk in group]
+            spec["composite_keys"] = [g for g in complete if len(g) > 1]
+            if info and spec["primary_key"] != info.primary_key:
+                spec["primary_key"] = []
         return view
 
     @staticmethod
