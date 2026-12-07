@@ -129,3 +129,18 @@ def test_independent_reconciliation_requires_explicit_proof():
     response["accepted"] = False
     with pytest.raises(DecisionFailure):
         reconcile_requirements(**kwargs)
+
+
+def test_explicit_root_filter_contextualizes_registered_entity():
+    r=req("employee",[count("employee",1),count("guard",2)])
+    r=Requirements.model_validate({**r.model_dump(),"physical_predicates":[
+        {"table":"users","column":"status","operator":"eq","value":1}]})
+    sql="SELECT employment_status,COUNT(user_id),COUNT(CASE WHEN role_id=3 THEN user_id END) FROM users WHERE status=1 GROUP BY employment_status"
+    assert not errs(r,sql)
+    assert errs(r,sql.replace("status=1","status=0"))
+    assert errs(r,sql.replace("role_id=3","role_id=2"))
+    assert errs(r,sql.replace(" WHERE status=1",""))
+    unrestricted=r.model_copy(update={"physical_predicates":[]})
+    assert errs(unrestricted,sql)
+    nested=sql.replace("COUNT(user_id)","(SELECT COUNT(*) FROM users WHERE status=1)")
+    assert errs(r,nested)

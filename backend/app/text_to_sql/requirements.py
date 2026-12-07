@@ -682,6 +682,38 @@ def _count_component(node,scope,scopes,component):
     return (core.this if component=="numerator" else core.expression),owner
 
 
+def _contextual_rule(rule, requirements, root, scopes, rules):
+    """Prove the intersection of an explicit root predicate and an entity rule.
+
+    Only a single physical root and no nested scope are supported. Never
+    infer a restriction from generated SQL alone, change a locked metric,
+    or reinterpret a genuinely unrestricted entity without a typed predicate.
+    """
+    if requirements.simple_metric is not None or len(scopes) != 1:
+        return rule
+    sources = physical(root)
+    if len(sources) != 1 or len(root.selected_sources) != 1 or rule.table not in sources.values():
+        return rule
+    from app.text_to_sql.physical_requirements import _root_predicate
+    additional = {}
+    for item in requirements.physical_predicates:
+        if item.table == rule.table and item.column in rule.unrestricted_columns and item.operator == "eq":
+            if not _root_predicate(root, item):
+                return rule
+            if item.column in additional and additional[item.column] != item.value:
+                return rule
+            additional[item.column] = item.value
+    if not additional:
+        return rule
+    combined = {**rule.filters, **additional}
+    remaining = set(rule.unrestricted_columns) - set(additional)
+    matches = [other for other in rules.values()
+               if other.table == rule.table and other.key == rule.key
+               and other.related == rule.related and other.filters == combined
+               and set(other.unrestricted_columns) == remaining]
+    return matches[0] if len(matches) == 1 else rule
+
+
 def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None):
     if requirements is None:
         return []
@@ -706,6 +738,8 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
             errors.append("explicit_projection_mismatch")
         for name, prefix in populations:
             rule = rules[name]
+            if prefix == "entity":
+                rule = _contextual_rule(rule, requirements, root, scopes, rules)
             if not _population_ok(root,rule,scopes):
                 errors.append(prefix + "_population_unproved")
         for obligation in requirements.entity_existence:
@@ -727,8 +761,11 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
             # counts in the obligated expression must satisfy this entity.
             counts = [(node, _scope_for_count(node, scopes)) for node, _ in nodes
                       if isinstance(node,exp.Count) or (isinstance(node,exp.Sum) and _count_operand(node)[0] is not None)]
+            rule = rules[obligation.entity_id]
+            if prefix == "entity" and obligation.target == "output":
+                rule = _contextual_rule(rule, requirements, root, scopes, rules)
             if not counts or not all(scope is not None and _entity_count_ok(node, scope, obligation,
-                    rules[obligation.entity_id], catalog) for node, scope in counts):
+                    rule, catalog) for node, scope in counts):
                 suffix = str(obligation.output_index + 1) if obligation.output_index is not None else "filter"
                 errors.append(prefix + "_count_eligibility_unproved_" + suffix)
         return list(dict.fromkeys(errors))

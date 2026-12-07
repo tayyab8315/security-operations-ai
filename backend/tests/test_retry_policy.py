@@ -104,7 +104,7 @@ def test_plan_tables_are_advisory_after_sql_validation(monkeypatch):
             return response({"accepted":True,"reason":"Matches the original intent"})
     def execute(sql):
         executed.append(sql)
-        return SimpleNamespace(rows=[{"role_code":"guard"}],columns=["role_code"],truncated=False)
+        return SimpleNamespace(rows=[{"role_code":"guard"}],columns=["role_code"],truncated=False,row_count=1)
     monkeypatch.setattr(engine,"execute_sql",execute)
     settings=get_settings().model_copy(update={"sql_symbolic_enabled":False,"sql_independent_planning_enabled":False})
     out=engine.TextToSQLEngine(settings=settings,gateway=Gateway()).ask("List role codes",role=Role.admin)
