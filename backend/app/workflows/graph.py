@@ -212,6 +212,15 @@ class ChatWorkflow:
                         "final_answer": _text("denial", language)}
         previous = previous_user_questions(state)
         memory = prompt_context(state)
+        social = intent.exact_social_act(raw)
+        # Never consume an outstanding clarification with a local greeting.
+        if social and not memory.get("pending_clarification") and getattr(getattr(self,"settings",None),"adaptive_social_enabled",True):
+            act, language = social
+            return {"route":"general","social_act":act,"detected_language":language,
+                    "resolved_question":raw,"context_relation":"new","is_follow_up":False,
+                    "interpreted_utterance":raw,
+                    "routing_diagnostics":{"status":"ok","strategy":"local_social","attempts":0,
+                        "scope_review":"not_required","review_attempts":0}}
 
         def relation_for(decision):
             return decision.context_relation or ("follow_up" if decision.is_follow_up else "new")
@@ -455,7 +464,16 @@ class ChatWorkflow:
     def node_general(self, state: ChatState) -> dict:
         language = state["detected_language"]
         route = state.get("route")
+        diagnostic=state.get("routing_diagnostics") or {}
+        if diagnostic.get("strategy")=="local_social":
+            return {"final_answer": intent.social_fallback(state["social_act"],language),
+                    "verification":{"response_strategy":"local_social","reflection_checks":0}}
         if route == "out_of_scope":
+            # Already independently classified: no generative refusal needed.
+            # Preserve arbitrary-language support through the conversational agent.
+            if diagnostic.get("scope_review")=="agreed" and language in ("english","roman_urdu","urdu") and getattr(getattr(self,"settings",None),"adaptive_social_enabled",True):
+                return {"final_answer":intent.scope_reply(language),
+                        "verification":{"response_strategy":"reviewed_scope_refusal","reflection_checks":0}}
             return {"final_answer": conversation.respond(self, state)}
         if route == "spreadsheet":
             return {"final_answer": _text("spreadsheet", language)}
@@ -808,8 +826,19 @@ def verified_database_response(db, language):
     value=rows[0][columns[0]]
     if type(value) not in (int,float) or isinstance(value,float) and not math.isfinite(value):
         return None
-    label={"english":"Result","roman_urdu":"Natija","urdu":"نتیجہ"}[language]
-    return f"{label}: {value}."
+    metric=review.get("confirmed_metric")
+    from app.semantic_layer.metrics import METRICS
+    if metric in METRICS and type(value) is int and value>=0:
+        # Localized labels for the reviewed registry, not inferred SQL aliases.
+        labels={
+            "active_employee_count":("The company currently has {n} active employee{s}.","Company mein filhal {n} active employees hain.","کمپنی میں اس وقت {n} فعال ملازمین ہیں۔"),
+            "active_guard_count":("The company currently has {n} active guard{s}.","Company mein filhal {n} active guards hain.","کمپنی میں اس وقت {n} فعال گارڈز ہیں۔"),
+            "deployed_guard_count":("There are {n} deployed guard{s} in the company's records.","Company ke records mein {n} deployed guards hain.","کمپنی کے ریکارڈ میں {n} تعینات گارڈز ہیں۔"),
+        }
+        if metric in labels:
+            return labels[metric][{"english":0,"roman_urdu":1,"urdu":2}[language]].format(n=value,s="" if value==1 else "s")
+    # Unknown measures require contextual natural-language generation.
+    return None
 
 
 _NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")

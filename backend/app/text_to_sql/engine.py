@@ -328,7 +328,8 @@ class TextToSQLEngine:
                    "previous_clarification": previous_clarification,
                    "conversation_context": conversation_context or {}}
         try:
-            intent_metric = DataIntent.model_validate(data_intent or {}).simple_metric
+            parsed_intent = DataIntent.model_validate(data_intent or {})
+            intent_metric = parsed_intent.simple_metric
         except ValueError:
             outcome.status = "clarification"
             outcome.error = "Could not validate the requested data intent."
@@ -353,7 +354,46 @@ class TextToSQLEngine:
         requirements = None
         requirement_status = "disabled"
         extraction_codes = []
-        if getattr(self.settings, "sql_semantic_requirements_enabled", True):
+        compact_selection = None
+        # Route hint is advisory. Independently interpret the original request
+        # against the relevant metric metadata, then prove the compiled SQL.
+        # A disagreement or unsupported contract falls back to full planning.
+        if (symbolic_enabled and getattr(self.settings,"sql_compact_metric_planning_enabled",True)
+                and getattr(self.settings,"sql_semantic_requirements_enabled",True)
+                and intent_metric in METRICS and not parsed_intent.requested_filters
+                and not parsed_intent.dimensions and not parsed_intent.date_range):
+            metric_tables = METRICS[intent_metric]["required_tables"]
+            if set(metric_tables).issubset(metadata):
+                compact = {name:metadata[name] for name in metric_tables}
+                try:
+                    extracted = decide(call=lambda prompt: self._call_llm(prompt,task="planning"),
+                        messages=requirement_messages(question,original_question=original_question,
+                            previous_questions=previous_questions or [],previous_clarification=previous_clarification,
+                            definitions=definitions_for_schema(self.catalog,compact),conversation_context=conversation_context,
+                            authorized_catalog=compact),
+                        model=Requirements,stage="compact_metric_requirements",
+                        check=lambda value:check_registered_requirements(value,authorized_catalog=metadata))
+                    candidate=extracted.value
+                    if candidate.simple_metric==intent_metric and not candidate.percentage_outputs and not candidate.physical_grouping and not candidate.entity_existence and not candidate.physical_existence:
+                        compiled=compile_confirmed_metric(intent_metric,self.catalog,self.catalog.filtered_schema(role,metric_tables))
+                        if compiled is not None:
+                            verified=validate_sql(compiled.sql,role,self.catalog)
+                            if (verified.ok and set(verified.tables).issubset(compact)
+                                    and row_scope_ok(compiled.sql,business_user_id,verified.tables,scope_columns(get_company_profile(),role))
+                                    and not semantic_requirement_errors(candidate,compiled.sql,self.catalog)
+                                    and not semantic_count_errors(intent_metric,compiled.sql)):
+                                compact_selection=Selection(tables=list(metric_tables),simple_metric=intent_metric,
+                                    explicit_projection_count=1)
+                                requirements=candidate
+                                requirement_status="compact_metric_confirmed"
+                except DecisionFailure as exc:
+                    if exc.category=="provider_error":
+                        outcome.error="Independent metric confirmation unavailable."
+                        outcome.verification={"failure_stage":"provider_error","failure_codes":list(exc.codes)}
+                        return outcome
+                except (ValueError,TypeError,KeyError,AttributeError):
+                    pass
+        if requirements is None and getattr(self.settings, "sql_semantic_requirements_enabled", True):
             try:
                 extracted = decide(call=lambda prompt: self._call_llm(prompt, task="planning"),
                     messages=requirement_messages(question, original_question=original_question,
@@ -404,7 +444,9 @@ class TextToSQLEngine:
         selection_recovery = "not_needed"
         try:
             try:
-                decision = select_schema(selection_messages(question, metadata, all_definitions, symbolic_enabled=symbolic_enabled, requirements=requirement_payload, **context))
+                decision = compact_selection or select_schema(selection_messages(question, metadata, all_definitions, symbolic_enabled=symbolic_enabled, requirements=requirement_payload, **context))
+                if compact_selection is not None:
+                    selection_recovery="compact_metric_confirmed"
             except DecisionFailure as first:
                 if first.category != "invalid_output" or not symbolic_enabled:
                     raise

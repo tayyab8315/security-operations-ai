@@ -142,7 +142,7 @@ def test_out_of_scope_uses_no_company_tools(client, admin_token, counters):
     assert "company" in body["answer"].lower()
     assert body["sql"] is None and body["data"] == [] and body["citations"] == []
     assert counters["engine"] == 0 and counters["rag"] == 0, counters
-    assert counters["gateway"] == 4, counters
+    assert counters["gateway"] == 2, counters
 
 
 def test_metadata_count_does_not_execute_sql_or_rag(client, admin_token, counters):

@@ -147,3 +147,23 @@ def writing_prompt(language):
             "facts and placeholders for missing details. Do not invent company policies, retrieve private data, "
             "send messages, perform actions, disclose secrets or answer external factual questions. "
             "Return only the draft, or OUT_OF_SCOPE for an ineligible request.")
+
+
+def exact_social_act(text):
+    """Whole-utterance matching only, never classify a request by a prefix."""
+    value = " ".join(text.strip().casefold().split()).rstrip("!?.۔؟").strip()
+    groups = (
+        ("greeting","english",("hi","hello","hey","good morning","good evening")),
+        ("greeting","roman_urdu",("salam","assalam o alaikum","assalam-o-alaikum","assalamu alaikum","asalam o alaikum")),
+        ("greeting","urdu",("السلام علیکم","سلام")),
+        ("thanks","english",("thanks","thank you","many thanks")),
+        ("thanks","roman_urdu",("shukriya","bohat shukriya")),
+        ("thanks","urdu",("شکریہ","بہت شکریہ")),
+        ("farewell","english",("bye","goodbye","good bye")),
+        ("farewell","roman_urdu",("allah hafiz","khuda hafiz")),
+        ("farewell","urdu",("اللہ حافظ","خدا حافظ")),
+    )
+    for act,language,phrases in groups:
+        if value in phrases:
+            return act,language
+    return None
