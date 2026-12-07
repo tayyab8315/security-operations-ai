@@ -47,6 +47,7 @@ def test_social_and_metric_path_are_conservative():
     from app.workflows.adaptive import pure_social,eligible_metric,metric_confirmation_messages
     from app.semantic_layer.metrics import DataIntent
     assert pure_social("Hi!") == ("english","greeting")
+    assert pure_social("good   morning") == ("english","greeting")
     assert pure_social("Hi, how many employees?") is None
     assert pure_social("thanks",pending=True) is None
     hint=DataIntent(simple_metric="active_employee_count")

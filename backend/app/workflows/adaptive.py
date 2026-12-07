@@ -4,7 +4,7 @@ No phrase-to-SQL mapping, no cached business answers and no authorization here.
 import json
 import re
 from pydantic import BaseModel, ConfigDict
-from app.semantic_layer.metrics import DataIntent, METRICS
+from app.semantic_layer.metrics import METRICS
 from app.workflows.interpretation import INTERPRETATION_RULES
 
 _SOCIAL = {
@@ -21,7 +21,7 @@ def pure_social(text, *, pending=False):
     # intercept a possible clarification answer.
     if pending or not isinstance(text,str):
         return None
-    normalized=re.sub(r"\\s+"," ",text.strip().casefold()).rstrip("!?.؟۔").strip()
+    normalized=re.sub(r"\s+"," ",text.strip().casefold()).rstrip("!?.؟۔").strip()
     for language, acts in _SOCIAL.items():
         if normalized in acts:
             return language,acts[normalized]
