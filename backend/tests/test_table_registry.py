@@ -17,10 +17,10 @@ def registry():
                "column_meanings": {"id": "Identifier"}, "synonyms": [],
                "review_questions": ["Confirm grain?"]}
     draft = {"state": "unconfirmed", "company_id": "company_a",
-             "profile_version": 1, "schema_digest": expected["schema_digest"],
+             "profile_version": 1, "schema_digest": expected["schema_digest"], "scope_digest": expected["scope_digest"],
              "tables": {"widgets": {"state": "pending_review", "proposal": meaning}}}
     review = ReviewInput(company_id="company_a", profile_version=1,
-        schema_digest=expected["schema_digest"], proposal_digest=digest(draft),
+        schema_digest=expected["schema_digest"], scope_digest=expected["scope_digest"], proposal_digest=digest(draft),
         expected_revision=0, confirmed=True, tables={"widgets": meaning})
     engine = create_engine("sqlite://")
     SemanticTableRevision.__table__.create(engine)
@@ -53,6 +53,7 @@ def test_reject_stale_unconfirmed_or_unauthorized_reviews(registry):
     db, expected, visible, draft, review = registry
     for bad in (review.model_copy(update={"confirmed": False}),
                 review.model_copy(update={"proposal_digest": "wrong"}),
+                review.model_copy(update={"scope_digest": "wrong"}),
                 review.model_copy(update={"expected_revision": 2})):
         with pytest.raises(ValueError):
             publish(db, bad, draft, expected, visible, actor="operator")

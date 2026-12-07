@@ -37,9 +37,9 @@ def main():
             if args.action == "prepare":
                 from app.onboarding.semantic_discovery import write_private
                 draft = json.loads(args.proposal.read_text(encoding="utf-8"))
-                if draft.get("state") != "unconfirmed" or any(draft.get(k) != expected[k] for k in ("company_id", "profile_version", "schema_digest")):
+                if draft.get("state") != "unconfirmed" or any(draft.get(k) != expected[k] for k in ("company_id", "profile_version", "schema_digest", "scope_digest")):
                     raise ValueError("Stale proposal")
-                write_private(args.output, {k: expected[k] for k in ("company_id", "profile_version", "schema_digest")} | {
+                write_private(args.output, {k: expected[k] for k in ("company_id", "profile_version", "schema_digest", "scope_digest")} | {
                     "proposal_digest": digest(draft), "expected_revision": version, "confirmed": False,
                     "tables": {name: item["proposal"] for name, item in draft["tables"].items()
                                if item["state"] == "pending_review"}})

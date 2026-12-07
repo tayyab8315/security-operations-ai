@@ -31,6 +31,7 @@ class ReviewInput(BaseModel):
     company_id: str
     profile_version: int
     schema_digest: str
+    scope_digest: str
     proposal_digest: str
     expected_revision: int = Field(ge=0)
     confirmed: bool
@@ -89,7 +90,7 @@ def _append(session, expected, *, expected_revision, tables, actor, source_diges
 def publish(session, review, draft, expected, visible, *, actor):
     if not review.confirmed or not review.tables:
         raise ValueError("Explicit nonempty review required")
-    for name in ("company_id", "profile_version", "schema_digest"):
+    for name in ("company_id", "profile_version", "schema_digest", "scope_digest"):
         if getattr(review, name) != expected[name] or draft.get(name) != expected[name]:
             raise ValueError("Stale or foreign metadata")
     if draft.get("state") != "unconfirmed" or review.proposal_digest != digest(draft):

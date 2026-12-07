@@ -30,7 +30,7 @@ def main():
         digest = structural_digest(inventory)
         output = PROJECT_ROOT / "storage/private/table_intelligence" / profile.id
         output.mkdir(mode=0o700, parents=True, exist_ok=True)
-        target = output / f"v{profile.version}.{digest}.{'proposals' if args.propose else 'inventory'}.json"
+        target = output / f"v{profile.version}.{digest}.{'proposals-v2' if args.propose else 'inventory'}.json"
         if target.exists():
             raise FileExistsError("Existing artifact; preserve reviewed revision")
         if args.propose:
