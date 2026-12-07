@@ -288,7 +288,19 @@ class TextToSQLEngine:
     # ------------------------------------------------------------------
     # Main entry (spec §5.13)
     # ------------------------------------------------------------------
-    def ask(
+    def ask(self, question: str, **kwargs) -> QueryOutcome:
+        started = perf_counter()
+        self._stage_ms = {}
+        outcome = self._ask(question, **kwargs)
+        outcome.verification["engine_elapsed_ms"] = round((perf_counter()-started)*1000)
+        outcome.verification["engine_stage_ms"] = dict(self._stage_ms)
+        outcome.verification["llm_task_usage"] = self._task_usage
+        return outcome
+
+    def _stage(self, name, started):
+        self._stage_ms[name] = self._stage_ms.get(name, 0) + round((perf_counter()-started)*1000)
+
+    def _ask(
         self,
         question: str,
         *,
@@ -330,8 +342,11 @@ class TextToSQLEngine:
         # Approved question templates remain reference fixtures. Dynamic
         # semantic contracts can now be compiled without asking the LLM for SQL.
         symbolic_enabled = getattr(self.settings, "sql_symbolic_enabled", True)
+        stage_started = perf_counter()
         metadata = catalog_input(self.catalog, role)
         all_definitions = definitions_for_schema(self.catalog, metadata)
+        self._stage("catalog", stage_started)
+        stage_started = perf_counter()
         requirements = None
         requirement_status = "disabled"
         extraction_codes = []
@@ -357,7 +372,9 @@ class TextToSQLEngine:
                 # contract is REQUIRED before any execution.
                 requirement_status = "invalid_output_review_pending"
                 extraction_codes = list(exc.codes)
+        self._stage("requirements", stage_started)
         requirement_payload = requirements.model_dump() if requirements is not None else None
+        stage_started = perf_counter()
 
         def select_schema(messages):
             def check(candidate):
@@ -437,6 +454,7 @@ class TextToSQLEngine:
             outcome.usage = {"llm_calls": self._llm_calls, "prompt_tokens": self._prompt_tokens,
                              "completion_tokens": self._completion_tokens}
             return outcome
+        self._stage("schema_selection", stage_started)
         view = self.catalog.filtered_schema(role, linked.tables)
         schema_text = self.catalog.render_schema_text(view)
         definitions = definitions_for_schema(self.catalog, view)
@@ -492,6 +510,8 @@ class TextToSQLEngine:
         schema_reselected = False
         retry_trace = []
         avoided_review_calls = 0
+        seen_candidates = set()
+        duplicate_candidate_stopped = False
         for attempt in range(MAX_CORRECTIONS + 1):
             if diagnostic is not None:
                 diagnostic.update(stage=failure_stage, codes=list(failure_codes))
@@ -545,7 +565,7 @@ class TextToSQLEngine:
                     generated, self._model_used = pending.pop(0)
                 else:
                     generated = self._generate(messages)
-                    if attempt == 0 and complex_query:
+                    if attempt == 0 and complex_query and not self.settings.sql_adaptive_candidates_enabled:
                         candidates = [(generated, self._model_used)]
                         for _ in range(self.settings.sql_candidate_count - 1):
                             try:
@@ -601,6 +621,19 @@ class TextToSQLEngine:
                 )
                 continue
 
+            # Exact SQL plus scope and contract, not fuzzy matching. A changed
+            # contract or selected schema may legitimately reconsider a query.
+            candidate_key = (sql, tuple(sorted(view)), json.dumps(requirement_payload, sort_keys=True))
+            if candidate_key in seen_candidates and not pending:
+                duplicate_candidate_stopped = True
+                outcome.status = "error"
+                outcome.error = "The model repeated an unsuccessful SQL candidate; query not executed."
+                failure_stage = retry_trace[-1]["stage"] if retry_trace else "generation"
+                failure_codes = list(dict.fromkeys((retry_trace[-1]["codes"] if retry_trace else []) + ["duplicate_sql_candidate"]))
+                if failure_stage == "semantic_review":
+                    avoided_review_calls += 1
+                break
+            seen_candidates.add(candidate_key)
             failure_stage = "sql_validation"
             validation = validate_sql(sql, role, self.catalog)
             if not validation.ok:
@@ -644,10 +677,13 @@ class TextToSQLEngine:
                     (["filtered_left_join_measure_unproved"] if "filtered_left_join_measure_unproved" in rule_errors else [])))
                 correction = "; ".join(rule_errors).replace("filtered_left_join_measure_unproved", "A bare SUM/AVG on the child is not restricted by a filtered LEFT JOIN parent lookup. Use a conditional measure, a filtered subquery, or isolate independent aggregates.")
                 continue
-            if plan.tables and set(t.casefold() for t in plan.tables) != set(validation.tables):
-                failure_codes = ["plan_table_mismatch"]
-                correction = "plan tables must exactly match physical SQL tables"
-                continue
+            # Table declarations are advisory. Actual AST validation and
+            # selected-schema checks above, and row scope below, are authoritative.
+            if set(t.casefold() for t in plan.tables) != set(validation.tables):
+                plan = plan.model_copy(update={"tables": sorted(validation.tables)})
+                outcome.plan = plan.model_dump()
+                if diagnostic is not None:
+                    diagnostic["plan_tables_reconciled"] = True
 
             # Guard row-scope: enforced on the validated AST, never in prompts alone.
             policies = scope_columns(get_company_profile(), role)
@@ -673,6 +709,10 @@ class TextToSQLEngine:
                     "Do not drop genuine entity eligibility, date, existence, distinctness or percentage requirements to force success. "
                     "Use null simple_metric unless the confirmed metric is locked. "
                     "For non-entity measurements, use instructions rather than invent an entity ID. "
+                    "Correct the specific failed obligations: select the actual counted entity, distinguish conditional and plain counts, "
+                    "and do not assign a projection index to an intermediate calculation. If a self-join role or derived calculation cannot be represented, "
+                    "retain the exact intent in instructions instead of inventing an unsupported typed obligation. "
+                    "Never remove an independently proven obligation. "
                     "The replacement will be checked again; if unprovable, the query will not execute. "
                     "Replacement JSON schema: " + json.dumps(Requirements.model_json_schema(),ensure_ascii=False)
                 )
@@ -703,6 +743,8 @@ class TextToSQLEngine:
                          "Never add a related table status filter without explicit user request or an approved business definition. "
                          "For a filtered SUM on a related dimension, require its filter to govern the summed rows, not merely a later nullable lookup. "
                          "Accept equivalent conditional aggregates and aliases; reject uncertainty. "
+                         "AVG(column) already ignores NULL values in MariaDB. Do not demand an explicit IS NOT NULL in the average's input solely for that behavior. "
+                         "A count of a related population is not a count of the grouping dimension. Distinguish projected measures from calculations only used in a filter. "
                          'Return JSON {"accepted": true or false, "reason": "short explanation"}.'
                          + review_context},
                         {"role": "user", "content": json.dumps({"question": question, "sql": sql,
@@ -754,7 +796,8 @@ class TextToSQLEngine:
                     try:
                         revised = validate_reviewed_repair(review, requirements, sql, self.catalog,
                                                            locked_metric=locked_metric, authorized_catalog=metadata)
-                    except (ValueError,TypeError,KeyError,AttributeError):
+                    except (ValueError,TypeError,KeyError,AttributeError) as repair_error:
+                        repair_codes = list(validation_codes(repair_error))
                         # A reviewer may accept SQL but return a malformed or
                         # incomplete replacement. Reconcile the contract itself
                         # once, independently, before wasting another SQL attempt.
@@ -766,7 +809,8 @@ class TextToSQLEngine:
                                 revised, reason = reconcile_requirements(
                                     call=lambda prompt: self._call_llm(prompt, task="verification"),
                                     question=question, context=context, sql=sql, schema=schema_text,
-                                    definitions=definitions, previous=requirements, codes=obligation_errors,
+                                    definitions=definitions, previous=requirements,
+                                    codes=list(dict.fromkeys(obligation_errors + repair_codes)),
                                     catalog=self.catalog, locked_metric=locked_metric, authorized_catalog=metadata,
                                 )
                                 review = {**review, "correction_reason": reason}
@@ -774,6 +818,8 @@ class TextToSQLEngine:
                                     diagnostic["contract_recovery"] = "independent_reconciliation"
                             except (DecisionFailure, ValueError, TypeError, KeyError, AttributeError) as exc:
                                 failure_codes = list(dict.fromkeys(obligation_errors + ["requirement_reconciliation_failed"]))
+                                if diagnostic is not None:
+                                    diagnostic["reconciliation_codes"] = list(exc.codes) if isinstance(exc, DecisionFailure) else list(validation_codes(exc))
                                 if isinstance(exc, DecisionFailure) and exc.category == "provider_error":
                                     failure_stage = "provider_error"
                                     outcome.error = "Independent requirement reconciliation unavailable; query not executed."
@@ -796,12 +842,15 @@ class TextToSQLEngine:
                 else:
                     review_status = "model_accepted"
             failure_stage = "execution"
+            stage_started = perf_counter()
             try:
                 result = execute_sql(sql)
             except Exception as exc:  # noqa: BLE001
                 failure_codes = ["execution_failed"]
                 correction = _sanitize_error(f"execution error: {type(exc).__name__}: {exc}")
                 continue
+            finally:
+                self._stage("execution", stage_started)
 
             failure_stage = "result_verification"
             verification = self._verify(plan, sql, result)
@@ -851,6 +900,7 @@ class TextToSQLEngine:
                                          "attempts": outcome.attempts, "symbolic_status": symbolic_reason})
         outcome.verification.update({"retry_trace": retry_trace, "schema_reselected": schema_reselected,
                                      "duplicate_negative_review_calls_avoided": avoided_review_calls,
+                                     "duplicate_candidate_stopped": duplicate_candidate_stopped,
                                      "requirement_extraction_codes": extraction_codes,
                                      "llm_task_usage": self._task_usage})
         outcome.usage = {

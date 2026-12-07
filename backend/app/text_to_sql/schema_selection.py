@@ -66,6 +66,23 @@ def catalog_input(catalog, role):
             result[table]["reviewed_description"] = meaning
     return result
 
+def compact_catalog(metadata):
+    """Lossless identifiers and FK groups; no ranking-based authorization pruning."""
+    result = {}
+    for name, item in metadata.items():
+        row = {"columns": item["columns"]}
+        if item.get("primary_key"):
+            row["primary_key"] = item["primary_key"]
+        if item.get("foreign_key_groups"):
+            row["foreign_key_groups"] = item["foreign_key_groups"]
+        elif item.get("relationships"):
+            row["relationships"] = item["relationships"]
+        if item.get("reviewed_description"):
+            row["reviewed_description"] = item["reviewed_description"]
+        result[name] = row
+    return result
+
+
 SYSTEM = (
     "Select the smallest complete set of tables required to answer the active company's question. "
     + INTERPRETATION_RULES +
@@ -101,7 +118,7 @@ def selection_messages(question, metadata, definitions, correction=None, *, orig
     if symbolic_enabled:
         system += "\n" + CONTRACT_INSTRUCTIONS + "\nQueryContract JSON schema: " + json.dumps(QueryContract.model_json_schema(), ensure_ascii=False)
     return [{"role": "system", "content": system},
-            {"role": "user", "content": json.dumps({"question": question, "authorized_catalog": metadata, "advisory_ranked_tables": ranked,
+            {"role": "user", "content": json.dumps({"question": question, "authorized_catalog": compact_catalog(metadata), "advisory_ranked_tables": ranked,
                  "business_definitions": definitions, "previous_validation_error": correction,
                  "company_context": get_company_profile().public_context(),
                  "approved_entities": rule_payload(),
@@ -110,7 +127,7 @@ def selection_messages(question, metadata, definitions, correction=None, *, orig
                  "previous_user_questions": previous_questions or [], "previous_clarification": previous_clarification,
                  "conversation_context":conversation_context or {},
                  "response_language": response_language, "confirmed_metrics": METRICS,
-                 "independent_requirements": requirements}, ensure_ascii=False)}]
+                 "independent_requirements": requirements}, ensure_ascii=False, separators=(",", ":"))}]
 
 def resolve_selection(selection, catalog, allowed):
     metadata = allowed if isinstance(allowed, dict) else {name: {"columns": catalog.table(name).column_names()} for name in allowed if catalog.table(name)}

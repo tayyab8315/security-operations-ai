@@ -22,6 +22,7 @@ from app.company.entity_rules import check_rule_catalog, get_entity_rules, legac
 from app.text_to_sql.correctness import conjuncts
 from app.text_to_sql.physical_requirements import PhysicalAggregate, PhysicalGrouping, PhysicalPredicate, PhysicalExistence, check_physical_catalog, physical_errors
 from app.workflows.interpretation import INTERPRETATION_RULES
+from app.llm.structured import DecisionValidationError
 
 
 class GuardCount(BaseModel):
@@ -125,6 +126,9 @@ SYSTEM = (
     "Use component=numerator or denominator for counts in a percentage or ratio; use whole for ordinary counts. "
     "Distinct dates or other attribute values are not counts of the owning entity: leave them in instructions. "
     "Counting events or assignments belonging to an entity is not counting that entity. "
+    "For a grouped report, entity_population describes the group members; entity_counts describes the measured records, not the grouping dimension. "
+    "For example, a count of orders per customer measures orders, not customers. "
+    "Use the registered entity with the correct inherited eligibility; check its filters and unrestricted_columns. "
     "A list of entities is NOT a count. A count of sites or shifts associated with a person is NOT a person count. "
     "Do not add a row_filter count for simple eligibility predicates, EXISTS, or NOT EXISTS. "
     "A row_filter count is only for an actual numeric comparison involving a count of that entity. "
@@ -136,6 +140,9 @@ SYSTEM = (
     "entity_existence: use for explicit presence/absence of an approved eligible entity related to the returned rows, "
     "with negated=true for absence. Not for an event related to a root entity unless the event itself is registered. "
     "Ordinary physical-table questions are supported even without a registered business entity. Use the authorized catalog to distinguish physical rows, attributes and registered business entities. Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
+    "Never duplicate a conditional entity count as an unconditional physical count. "
+    "Intermediate aggregates in a filter or formula are not projected outputs; describe them in instructions. AVG ignores NULL inputs intrinsically. "
+    "For self-joins, omit physical predicates/grouping that cannot distinguish the two table roles; retain their exact meaning in instructions. "
     "For ordinary physical-table measures not represented by an approved entity, physical_aggregates can describe an explicitly requested plain COUNT, SUM, AVG, MIN or MAX output: exact authorized table, ordered column list (empty only for COUNT of physical rows), distinct and zero-based output index. Do not use for ratios, arithmetic across measures, or ambiguous lineage. Keep the full business conditions in instructions. Do not substitute physical requirements for approved entity semantics. "
     "physical_predicates: explicit AND-connected root WHERE conditions on exact authorized physical columns, only when the original intent clearly specifies that literal and operator. Use [] for conditions inside aggregate expressions, ON, OR, subqueries, relative dates, implicit status meanings or ambiguous scope. Do not guess values. Do not use them to replace registered business rules. "
     "physical_existence: explicit direct related-table presence/absence for unregistered physical entities; root_table and related_table must have a declared FK, and negated is true for absence. Use [] for self joins, indirect paths, ambiguous roots or business eligibility beyond plain related record existence; retain all such constraints in instructions. "
@@ -157,6 +164,7 @@ SYSTEM = (
 
 
 def requirement_messages(question, *, original_question, previous_questions, previous_clarification, definitions=None, entity_rules=None, conversation_context=None, authorized_catalog=None):
+    from app.text_to_sql.schema_selection import compact_catalog
     return [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": json.dumps({
                 "original_question": original_question, "resolved_question": question,
@@ -165,9 +173,9 @@ def requirement_messages(question, *, original_question, previous_questions, pre
                 "conversation_context": conversation_context or {},
                 "confirmed_metrics": METRICS,
                 "approved_entities": rule_payload(entity_rules),
-                "authorized_catalog": authorized_catalog or {},
+                "authorized_catalog": compact_catalog(authorized_catalog or {}),
                 "business_definitions": definitions or [],
-            }, ensure_ascii=False)}]
+            }, ensure_ascii=False, separators=(",", ":"))}]
 
 
 def projection_count(requirements):
@@ -676,6 +684,38 @@ def _count_component(node,scope,scopes,component):
     return (core.this if component=="numerator" else core.expression),owner
 
 
+def _contextual_rule(rule, requirements, root, scopes, rules):
+    """Prove the intersection of an explicit root predicate and an entity rule.
+
+    Only a single physical root and no nested scope are supported. Never
+    infer a restriction from generated SQL alone, change a locked metric,
+    or reinterpret a genuinely unrestricted entity without a typed predicate.
+    """
+    if requirements.simple_metric is not None or len(scopes) != 1:
+        return rule
+    sources = physical(root)
+    if len(sources) != 1 or len(root.selected_sources) != 1 or rule.table not in sources.values():
+        return rule
+    from app.text_to_sql.physical_requirements import _root_predicate
+    additional = {}
+    for item in requirements.physical_predicates:
+        if item.table == rule.table and item.column in rule.unrestricted_columns and item.operator == "eq":
+            if not _root_predicate(root, item):
+                return rule
+            if item.column in additional and additional[item.column] != item.value:
+                return rule
+            additional[item.column] = item.value
+    if not additional:
+        return rule
+    combined = {**rule.filters, **additional}
+    remaining = set(rule.unrestricted_columns) - set(additional)
+    matches = [other for other in rules.values()
+               if other.table == rule.table and other.key == rule.key
+               and other.related == rule.related and other.filters == combined
+               and set(other.unrestricted_columns) == remaining]
+    return matches[0] if len(matches) == 1 else rule
+
+
 def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None):
     if requirements is None:
         return []
@@ -700,6 +740,8 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
             errors.append("explicit_projection_mismatch")
         for name, prefix in populations:
             rule = rules[name]
+            if prefix == "entity":
+                rule = _contextual_rule(rule, requirements, root, scopes, rules)
             if not _population_ok(root,rule,scopes):
                 errors.append(prefix + "_population_unproved")
         for obligation in requirements.entity_existence:
@@ -721,8 +763,11 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
             # counts in the obligated expression must satisfy this entity.
             counts = [(node, _scope_for_count(node, scopes)) for node, _ in nodes
                       if isinstance(node,exp.Count) or (isinstance(node,exp.Sum) and _count_operand(node)[0] is not None)]
+            rule = rules[obligation.entity_id]
+            if prefix == "entity" and obligation.target == "output":
+                rule = _contextual_rule(rule, requirements, root, scopes, rules)
             if not counts or not all(scope is not None and _entity_count_ok(node, scope, obligation,
-                    rules[obligation.entity_id], catalog) for node, scope in counts):
+                    rule, catalog) for node, scope in counts):
                 suffix = str(obligation.output_index + 1) if obligation.output_index is not None else "filter"
                 errors.append(prefix + "_count_eligibility_unproved_" + suffix)
         return list(dict.fromkeys(errors))
@@ -741,16 +786,16 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
     if (review.get("accepted") is not True or review.get("requirements_conflict") is not True
             or not isinstance(review.get("correction_reason"),str)
             or not review["correction_reason"].strip()):
-        raise ValueError("Explicit independent contract correction required")
+        raise DecisionValidationError("explicit_contract_correction_required")
     revised=Requirements.model_validate(review.get("revised_requirements"))
     check_registered_requirements(revised, authorized_catalog=authorized_catalog)
     if revised.simple_metric!=locked_metric:
-        raise ValueError("Confirmed metric cannot change in review")
+        raise DecisionValidationError("locked_metric_changed")
     if previous is not None:
         if previous.unique_output_indices and previous.unique_output_indices != revised.unique_output_indices:
-            raise ValueError("Explicit output grain cannot be discarded or changed during pre-execution repair")
+            raise DecisionValidationError("output_grain_changed")
         if previous.outputs is not None and revised.outputs is None:
-            raise ValueError("Explicit output contract cannot be discarded")
+            raise DecisionValidationError("explicit_outputs_discarded")
         # Preserve every individually proven obligation; an unrelated
         # failed requirement is not permission to remove a good one.
         neutral=Requirements(outputs=None,simple_metric=None,percentage_outputs=[],instructions=[])
@@ -758,22 +803,23 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
             for item in getattr(previous,field):
                 single=neutral.model_copy(update={field:[item]})
                 if not semantic_requirement_errors(single,sql,catalog) and item not in getattr(revised,field):
-                    raise ValueError("Previously proven obligation removed")
+                    raise DecisionValidationError("proven_obligation_removed")
         for field in ("entity_population","guard_population","physical_grouping"):
             value=getattr(previous,field)
             if value is not None:
                 single=neutral.model_copy(update={field:value})
                 if not semantic_requirement_errors(single,sql,catalog) and getattr(revised,field)!=value:
-                    raise ValueError("Previously proven population removed")
+                    raise DecisionValidationError("proven_population_removed")
         if previous.outputs is not None:
             single=neutral.model_copy(update={"outputs":previous.outputs})
             if not semantic_requirement_errors(single,sql,catalog) and len(revised.outputs)!=len(previous.outputs):
-                raise ValueError("Previously proven output shape changed")
+                raise DecisionValidationError("proven_output_shape_changed")
     if not (revised.outputs or revised.entity_counts or revised.entity_population or revised.entity_existence
             or revised.guard_counts or revised.guard_population or revised.percentage_outputs or revised.instructions
             or revised.physical_aggregates or revised.physical_grouping or revised.unique_output_indices
             or revised.physical_predicates or revised.physical_existence):
-        raise ValueError("Empty replacement contract")
-    if semantic_requirement_errors(revised,sql,catalog):
-        raise ValueError("Replacement requirements still unproved")
+        raise DecisionValidationError("empty_replacement_contract")
+    remaining_errors = semantic_requirement_errors(revised,sql,catalog)
+    if remaining_errors:
+        raise DecisionValidationError("replacement_contract_unproved", *remaining_errors)
     return revised
