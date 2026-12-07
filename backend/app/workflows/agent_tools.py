@@ -113,8 +113,10 @@ def check_draft(draft: str, allowed_numbers: set[str], chunk_count: int,
     """Reject empty drafts, invented numeric claims and invalid citations."""
     if not isinstance(draft, str) or not draft.strip():
         return "Empty answer"
+    markers = [int(m) for m in re.findall(r"\[(\d+)\]", draft)]
+    if markers and not chunk_count:
+        return "No document evidence is available for citations"
     if chunk_count:
-        markers = [int(m) for m in re.findall(r"\[(\d+)\]", draft)]
         if not markers or any(not 1 <= m <= chunk_count for m in markers):
             return "Use valid document citation markers for the retrieved evidence"
         draft = re.sub(r"\[\d+\]", "", draft)

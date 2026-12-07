@@ -45,7 +45,7 @@ def test_measure_and_grain_do_not_accept_wrong_column_or_fanout():
     assert errs(r,good.replace("GROUP BY kind","GROUP BY id,kind"))
     bad = "SELECT w.kind,SUM(w.price) FROM widgets w JOIN parts p ON p.widget_id=w.id GROUP BY w.kind"
     assert errs(r,bad)
-    assert errs(r,"SELECT kind,total FROM (SELECT kind,SUM(price) total FROM widgets GROUP BY kind) x")  # derived grouping is not yet proved
+    assert not errs(r,"SELECT kind,total FROM (SELECT kind,SUM(price) total FROM widgets GROUP BY kind) x")
 
 
 def test_unknown_or_unauthorized_physical_identifiers_fail():
@@ -110,3 +110,21 @@ def test_plain_count_does_not_prove_conditional_count():
     assert errs(r,"SELECT COUNT(CASE WHEN price>10 THEN id END) FROM widgets")
     rows=requirements(physical_aggregates=[measure("widgets","count",[])])
     assert errs(rows,"SELECT COUNT(CASE WHEN price>10 THEN id END) FROM widgets")
+
+
+def test_row_count_equivalence_left_join_and_complete_distinct_identity():
+    r=requirements(physical_aggregates=[measure("parts","count",[],output_index=1)])
+    good="SELECT w.id,COUNT(p.line) FROM widgets w LEFT JOIN parts p ON w.id=p.widget_id GROUP BY w.id"
+    assert not errs(r,good)
+    assert errs(r,good.replace("COUNT(p.line)","COUNT(*)"))
+    r=requirements(physical_aggregates=[measure("widgets","count",[])])
+    assert not errs(r,"SELECT COUNT(DISTINCT w.id) FROM widgets w JOIN parts p ON p.widget_id=w.id")
+    assert errs(r,"SELECT COUNT(DISTINCT w.kind) FROM widgets w JOIN parts p ON p.widget_id=w.id")
+
+
+def test_direct_projection_cte_measure_not_deduplicated_source():
+    r=requirements(physical_aggregates=[measure("widgets","sum",["price"])])
+    good="WITH x AS (SELECT price AS cost FROM widgets) SELECT SUM(cost) FROM x"
+    assert not errs(r,good)
+    assert errs(r,good.replace("SELECT price AS","SELECT DISTINCT price AS"))
+    assert errs(r,good.replace("SELECT price AS","SELECT price*2 AS"))

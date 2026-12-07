@@ -516,9 +516,10 @@ class ChatWorkflow:
                 return {"route": "clarification", "denial": True, "final_answer": _text("access_denied", language)}
             return {"route": "technical_error", "final_answer": _text("technical_error", language)}
         if route == "documents" and doc.get("status") != "evidence":
-            return {"final_answer": _text("insufficient", language)}
+            return {"final_answer": _text("technical_error" if doc.get("status")=="error" else "insufficient", language)}
         if route == "hybrid" and db.get("status") != "ok" and doc.get("status") != "evidence":
-            return {"final_answer": _text("insufficient", language)}
+            db_message=_text("access_denied" if db.get("status")=="denied" else "technical_error",language)
+            return {"final_answer": db_message+" "+_text("technical_error" if doc.get("status")=="error" else "insufficient",language)}
 
         facts: list[str] = []
         if db.get("status") == "ok":
@@ -614,7 +615,7 @@ class ChatWorkflow:
             if db.get("status") == "ok":
                 parts.append(db.get("summary") or "")
             if route in ("documents","hybrid"):
-                parts.append(_text("insufficient", language))
+                parts.append(_text("technical_error" if doc.get("status")=="error" else "insufficient", language))
             if route=="hybrid" and db.get("status")!="ok":
                 parts.append(_text("access_denied" if db.get("status")=="denied" else "technical_error", language))
             draft = " ".join(p for p in parts if p) or _text("insufficient", language)

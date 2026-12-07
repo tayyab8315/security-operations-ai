@@ -95,11 +95,31 @@ def check_physical_catalog(requirements, metadata):
             raise ValueError("Physical grouping outside authorized schema")
 
 
+def _row_source(scope, alias, seen=None):
+    """Trace a row-preserving direct projection chain; no arbitrary CTE proof."""
+    from sqlglot.optimizer.scope import Scope
+    seen=set() if seen is None else seen
+    if (id(scope),alias) in seen:
+        return None
+    seen.add((id(scope),alias))
+    source=scope.sources.get(alias)
+    if isinstance(source,exp.Table):
+        return source.name.lower()
+    if not isinstance(source,Scope) or not isinstance(source.expression,exp.Select):
+        return None
+    query=source.expression
+    if len(source.selected_sources)!=1 or any(query.args.get(k) for k in
+            ("joins","group","having","distinct","limit","offset","qualify")):
+        return None
+    if not all(isinstance(x.this if isinstance(x,exp.Alias) else x,exp.Column) for x in query.selects):
+        return None
+    return _row_source(source,next(iter(source.selected_sources)),seen)
+
+
 def _aggregate_proved(node, scope, obligation, catalog):
     from app.text_to_sql.requirements import physical, _nullable, _count_operand
-    from app.text_to_sql.grain import at_most_one
-    sources = physical(scope)
-    aliases = [a for a,t in sources.items() if t == obligation.table]
+    from app.text_to_sql.grain import at_most_one, projection_origin
+    aliases = [a for a in scope.selected_sources if _row_source(scope,a)==obligation.table]
     if not aliases:
         return False
     # Exact simple operation only. Do not conflate an indicator SUM with an
@@ -110,7 +130,7 @@ def _aggregate_proved(node, scope, obligation, catalog):
         return False
     operand = node.this
     distinct = isinstance(operand, exp.Distinct)
-    if distinct != obligation.distinct:
+    if distinct != obligation.distinct and not (distinct and obligation.operation=="count" and not obligation.columns):
         return False
     if distinct:
         columns = list(operand.expressions)
@@ -122,19 +142,33 @@ def _aggregate_proved(node, scope, obligation, catalog):
     else:
         columns = [operand]
     for alias in aliases:
+        def origin(col):
+            if not isinstance(col,exp.Column) or col.table.lower()!=alias:
+                return None
+            return projection_origin(col,scope)
+        info=catalog.table(obligation.table)
+        def nonnull(col):
+            value=origin(col)
+            return value is not None and value[0]==obligation.table and (
+                value[1] in info.primary_key or any(c.name==value[1] and not c.nullable for c in info.columns))
         if not obligation.columns:
-            col = columns[0]
-            info = catalog.table(obligation.table)
-            nonnull = isinstance(col, exp.Column) and col.table.lower()==alias and (
-                col.name.lower() in info.primary_key or
-                any(c.name.lower()==col.name.lower() and not c.nullable for c in info.columns))
-            if (not (isinstance(col, exp.Star) or nonnull) or _nullable(scope, alias)
-                    or not at_most_one(scope, alias, catalog)):
+            if distinct:
+                # DISTINCT on the complete nonnull identity counts physical
+                # records, even after a multiplying join. Not an attribute count.
+                identity={value[1] for c in columns if (value:=origin(c)) is not None}
+                keys=[info.primary_key,*info.unique_keys]
+                if all(nonnull(c) for c in columns) and any(key and set(key)==identity for key in keys):
+                    return True
                 continue
-            return True
-        if not all(isinstance(c, exp.Column) and c.table.lower() == alias for c in columns):
+            col=columns[0]
+            # COUNT(nonnull key) ignores a LEFT JOIN's synthetic NULL row;
+            # COUNT(*) would instead count that row as one.
+            if not (nonnull(col) or isinstance(col,exp.Star) and not _nullable(scope,alias)):
+                continue
+            if at_most_one(scope,alias,catalog):
+                return True
             continue
-        if [c.name.lower() for c in columns] != [c.lower() for c in obligation.columns]:
+        if [origin(c) for c in columns] != [(obligation.table,c.lower()) for c in obligation.columns]:
             continue
         # COUNT/SUM/AVG may change under multiplication. MIN/MAX and
         # DISTINCT COUNT are insensitive to duplicates (not to missing rows).
@@ -251,11 +285,25 @@ def physical_errors(requirements, root, scopes, catalog):
     if requirements.physical_grouping:
         # Prove the exact explicit grouping dimensions, not arbitrary
         # output-row uniqueness or grouping through a derived table.
-        sources = physical(root)
-        group = root.expression.args.get("group")
-        actual = [projection_origin(c, root) for c in group.expressions
+        from sqlglot.optimizer.scope import Scope
+        owner=root
+        seen=set()
+        while owner.expression.args.get("group") is None and id(owner) not in seen:
+            seen.add(id(owner))
+            query=owner.expression
+            if len(owner.selected_sources)!=1 or any(query.args.get(k) for k in
+                    ("joins","distinct","having","limit","offset","qualify")):
+                break
+            if not all(isinstance(x.this if isinstance(x,exp.Alias) else x,exp.Column) for x in query.selects):
+                break
+            _,source=next(iter(owner.selected_sources.values()))
+            if not isinstance(source,Scope) or not isinstance(source.expression,exp.Select):
+                break
+            owner=source
+        group = owner.expression.args.get("group")
+        actual = [projection_origin(c, owner) for c in group.expressions
                   if isinstance(c, exp.Column)] if group is not None else []
         expected = [(d.table, d.column.lower()) for d in requirements.physical_grouping.dimensions]
-        if group is None or len(actual) != len(group.expressions) or sorted(actual, key=str) != sorted(expected, key=str):
+        if group is None or any(v for k,v in group.args.items() if k!="expressions") or len(actual) != len(group.expressions) or sorted(actual, key=str) != sorted(expected, key=str):
             errors.append("physical_grouping_unproved")
     return errors

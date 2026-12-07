@@ -95,12 +95,19 @@ def ingest_document(
     db.refresh(doc)
 
     doc_dir = settings.document_storage_root / str(doc.id)
-    doc_dir.mkdir(parents=True, exist_ok=True)
     stored_path = doc_dir / filename
-    # Exclusive creation avoids overwriting an existing file or following
-    # a pre-existing file symlink. The configured root is operator-owned.
-    with stored_path.open('xb') as handle:
-        handle.write(data)
+    try:
+        doc_dir.mkdir(parents=True, exist_ok=True)
+        if doc_dir.is_symlink():
+            raise OSError("Invalid document directory")
+        # Exclusive creation avoids overwriting a pre-existing file.
+        # The configured root must be operator-owned.
+        with stored_path.open('xb') as handle:
+            handle.write(data)
+    except OSError:
+        doc.status = "failed"
+        db.commit()
+        raise UploadValidationError("Document storage failed") from None
 
     ocr_engine: str | None = None
     try:
