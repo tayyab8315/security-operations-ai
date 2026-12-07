@@ -46,6 +46,22 @@ def reference_digest(case):
     return digest
 
 
+def reported_calls(attempt):
+    usage=attempt.get("usage")
+    if not isinstance(usage,dict):
+        return None
+    def valid(value):
+        return type(value) is int and value>=0
+    # The actual chat/benchmark API reports the workflow and SQL engine
+    # separately. Do not treat one missing component as zero, or add an
+    # aggregate field on top of its components.
+    workflow,engine=usage.get("workflow_llm_calls"),usage.get("engine_llm_calls")
+    if valid(workflow) and valid(engine):
+        return workflow+engine
+    total=usage.get("llm_calls")
+    return total if valid(total) else None
+
+
 def stats(cases):
     attempts=[a for c in cases if (a:=first(c)) is not None]
     passed=sum(a.get("status")=="passed" and a.get("route")=="database"
@@ -54,13 +70,13 @@ def stats(cases):
         and isinstance(a.get("generated_sql"),str) and bool(a["generated_sql"])
         for a in attempts)
     durations=sorted(a["elapsed_ms"] for a in attempts if isinstance(a.get("elapsed_ms"),(int,float)) and a["elapsed_ms"]>=0)
-    calls=[a["usage"]["llm_calls"] for a in attempts if isinstance(a.get("usage"),dict)
-           and isinstance(a["usage"].get("llm_calls"),(int,float))]
+    calls=[n for a in attempts if (n:=reported_calls(a)) is not None]
     return {"total":len(cases),"attempted":len(attempts),"passed":passed,
             "full_suite_accuracy":round(100*passed/len(cases),4),
             "latency_samples":len(durations),"median_ms":median(durations) if durations else None,
             "p95_ms":durations[ceil(.95*len(durations))-1] if durations else None,
-            "llm_call_samples":len(calls),"mean_reported_llm_calls":round(mean(calls),3) if calls else None}
+            "llm_call_samples":len(calls),"total_reported_llm_calls":sum(calls) if calls else None,
+            "mean_reported_llm_calls":round(mean(calls),3) if calls else None}
 
 
 def compare(before,after):

@@ -326,3 +326,18 @@ configuration. Turn off descriptive runtime hints and ranking independently
 if needed; preserve the registry history. Do not run a destructive migration
 downgrade on a populated application database without a reviewed backup and
 recovery plan.
+
+
+### Final verification checks
+
+The offline CI now exercises the full readiness report on the bundled
+security-company catalog, rather than just testing configuration booleans.
+The disposable factory pilot additionally runs the live read-only readiness
+checks against its MariaDB and PostgreSQL services. CI deliberately has no
+LLM credentials and must never be interpreted as live model accuracy.
+Metadata readiness counts both eligible tables and eligible columns;
+publishing only some column descriptions is not full review coverage.
+The comparison utility supports the actual chat export's separate
+workflow_llm_calls and engine_llm_calls counters, counts only complete
+usage samples, and reports their sum without double counting. The live
+benchmark remains an explicit operator task.

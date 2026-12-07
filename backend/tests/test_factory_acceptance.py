@@ -77,3 +77,15 @@ def test_authenticated_pilot_and_conversation_ownership(client,admin_credentials
     assert client.post("/api/auth/login",json={"email":regular.email,"password":"fixture-only-password"}).status_code in (401,403)
     forged={"Authorization":"Bearer "+create_access_token(subject=regular.email,role="client")}
     assert client.get("/api/benchmark/cases",headers=forged).status_code==403
+
+
+def test_readiness_real_disposable_databases():
+    from app.evaluation.readiness import report
+    evidence=report(live=True)
+    assert evidence["live_checks_passed"],evidence["live_checks"]
+    assert evidence["live_checks"]=={"business_readonly_schema":"passed","app_principal_migration":"passed"}
+    assert evidence["approved_metadata_tables"]==0
+    assert evidence["approved_metadata_columns"]==0
+    assert not evidence["metadata_review_complete"]
+    assert not evidence["configuration_passed"]  # No real provider key in CI.
+    assert not evidence["production_approved"]

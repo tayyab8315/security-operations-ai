@@ -58,6 +58,8 @@ def report(*, live=False):
         "metadata_review_ui_enabled":settings.semantic_table_review_ui_enabled,
         "metadata_runtime_enabled":settings.semantic_table_registry_enabled,
         "live_checks":"not_requested","approved_metadata_tables":None,
+        "provider_eligible_columns":sum(len(t["columns"]) for t in visible.values()),
+        "approved_metadata_columns":None,
         "live_accuracy_assessed":False,"production_approved":False,
     }
     if live:
@@ -91,14 +93,21 @@ def report(*, live=False):
                 if set(versions)!=set(ScriptDirectory.from_config(cfg).get_heads()):
                     raise ValueError("Migration head mismatch")
                 row=latest(session,profile.id)
-                output["approved_metadata_tables"]=len(row.tables) if row and all(getattr(row,k)==v for k,v in expected.items()) else 0
+                stored=row.tables if row and all(getattr(row,k)==v for k,v in expected.items()) else {}
+                from app.semantic_layer.table_registry import validate_meanings
+                descriptions=validate_meanings({name:{**item,"review_questions":["Previously reviewed"]}
+                    for name,item in stored.items()},visible)
+                output["approved_metadata_tables"]=len(descriptions)
+                output["approved_metadata_columns"]=sum(len(t["column_meanings"]) for t in descriptions.values())
                 live_results["app_principal_migration"]="passed"
         except Exception as exc:
             live_results["app_principal_migration"]="failed:"+type(exc).__name__
         output["live_checks"]=live_results
     output["configuration_passed"]=all(checks.values())
     output["live_checks_passed"]=live and all(v=="passed" for v in output["live_checks"].values())
-    output["metadata_review_complete"]=output["approved_metadata_tables"]==len(visible) and bool(visible)
+    output["metadata_review_complete"]=(output["live_checks_passed"] and bool(visible)
+        and output["approved_metadata_tables"]==len(visible)
+        and output["approved_metadata_columns"]==output["provider_eligible_columns"])
     return output
 
 
