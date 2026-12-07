@@ -192,6 +192,7 @@ def generate_review_draft(data, *, approved_columns, call):
     return {
         "state": "unconfirmed",
         "schema_digest": structural_digest(inventory),
+        "scope_digest": structural_digest(visible),
         "table_count": len(inventory),
         "proposed_table_count": len(proposals),
         "tables": {name: {"state": "pending_review", "proposal": proposals[name]}

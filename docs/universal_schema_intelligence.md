@@ -40,3 +40,45 @@ a full live schema drift detector.
 
 The new module deliberately does not change active production behavior until
 its metadata lifecycle and runtime consumers are implemented and tested.
+
+
+## Increment 2: reviewed revisions and generic grouping
+
+Apply the application database migration (not the business database):
+```bash
+cd backend
+alembic upgrade head
+cd ..
+```
+
+Prepare a review from the private proposal created in increment 1:
+```bash
+PYTHONPATH=backend python -m app.onboarding.table_review status
+PYTHONPATH=backend python -m app.onboarding.table_review prepare --proposal PRIVATE_PROPOSAL.json --output PRIVATE_REVIEW.json
+```
+
+Use actual private paths. A trusted operator reviews every included table and
+column description, edits or removes entries as needed, and sets confirmed
+to true only after checking the entire publication. Do not include sensitive
+values, credentials, or instructions in descriptions. Then publish:
+```bash
+PYTHONPATH=backend python -m app.onboarding.table_review publish --proposal PRIVATE_PROPOSAL.json --review PRIVATE_REVIEW.json --actor OPERATOR
+```
+
+Each publication replaces the active descriptive snapshot with the explicitly
+reviewed entries. History is append-only in the application service. Rollback
+creates another revision, requires the current expected revision, and cannot
+restore a stale company/profile/schema/scope. The registry is deliberately
+admin-only and opt-in: SEMANTIC_TABLE_REGISTRY_ENABLED=true enables its
+reviewed descriptions in authorized schema selection. Existing permissions,
+approved business filters and SQL checks remain authoritative. If the catalog
+or permission binding changes, descriptions are not loaded. No UI or automatic
+activation is included in this increment. Recreate earlier proposals if they
+lack a scope digest.
+
+The symbolic compiler now also accepts root_grouped mode with group_by over
+authorized root columns and ordinary root aggregates. It does not need an
+entity ID for an ordinary physical table. Complex arithmetic, multi-table
+grouping and unsupported shapes still use the existing dynamic SQL path,
+with independent review. The semantic requirements proof/recovery upgrade
+remains a separate increment; this change alone does not establish accuracy.

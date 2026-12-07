@@ -176,3 +176,24 @@ def test_count_guard_eligibility_in_counterexample_data():
         assert sorted(db.execute(sql).fetchall()) == [(1,2),(2,0)]
         db.execute("INSERT INTO attendance_records VALUES (5,2,2)")
         assert sorted(db.execute(sql).fetchall()) == [(1,2),(2,0)]
+
+
+def test_grouped_physical_table_without_registered_entity():
+    # Independent new domain. No company-specific entity or query mapping.
+    from app.schema_catalog.service import catalog_from_data
+    cat = catalog_from_data({"tables": [{"name": "widgets", "primary_key": ["id"],
+        "columns": [{"name": "id", "type": "INT"}, {"name": "kind", "type": "TEXT"},
+                    {"name": "price", "type": "DECIMAL"}]}]})
+    schema = {"widgets": {"columns": [{"name": n} for n in ("id", "kind", "price")]}}
+    contract = {"root": "widgets", "mode": "root_grouped", "group_by": [column("kind")],
+        "outputs": [field("kind"), {"alias": "n", "operation": "count"},
+                    {"alias": "total", "operation": "sum", "column": column("price")}]}
+    sql = compile_contract(contract, cat, schema, entity_rules={}).sql
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("CREATE TABLE widgets(id INTEGER PRIMARY KEY, kind TEXT, price INTEGER);"
+                         "INSERT INTO widgets VALUES(1,'a',5),(2,'a',7),(3,'b',9);")
+        assert sorted(db.execute(sql).fetchall()) == [("a", 2, 12), ("b", 1, 9)]
+    with pytest.raises(UnsupportedContract):
+        compile_contract({**contract, "group_by": [column("id")]}, cat, schema, entity_rules={})
+    with pytest.raises(UnsupportedContract):
+        compile_contract({**contract, "group_by": [column("forbidden")]}, cat, schema, entity_rules={})
