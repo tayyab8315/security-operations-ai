@@ -241,3 +241,88 @@ runtime examples. Do not merge into the scored manifest before independent
 semantic review and nonempty reference execution on a disposable fixture.
 The original reviewed 100-case manifest and release gate remain unchanged.
 No measured live latency or accuracy improvement is claimed.
+
+
+## Increment 8: final integration and operator acceptance
+
+The implementation is not evidence of 99% live accuracy. Keep the original
+database unchanged and use a disposable restored copy with read-only business
+credentials. Back up the application database before applying its migration.
+Run all commands from the project root in the configured Python environment;
+no Docker is required for an existing local MariaDB/PostgreSQL/Redis/Qdrant
+installation. Do not commit local secrets or generated metadata/reports.
+
+1. Run the offline suite and frontend build. Confirm the factory-pilot CI
+   also passes. Review the PR before any deployment.
+2. Configure the local environment from .env.example. Use approved LLM
+   credentials and strong JWT secret; do not share them in chat or GitHub.
+3. Apply the application migration (not the business database):
+   `cd backend && alembic upgrade head`, then return to the project root.
+4. Run configuration and live read-only preflight:
+
+```bash
+PYTHONPATH=backend python -m app.evaluation.readiness
+PYTHONPATH=backend python -m app.evaluation.readiness --live
+```
+
+   This checks structural inventory, metadata eligibility, benchmark coverage,
+   configuration, business DB identity/SELECT-only grants and catalog
+   matching, application DB identity/migration head, and published metadata
+   count. It does not contact the LLM or prove every dependency is healthy.
+   Check /ready and application logs separately. Live checks are optional and
+   require configured services. Set SQL_SCHEMA_DRIFT_CHECK=true before the
+   acceptance run. Enable detailed drift only after driver normalization
+   has been verified.
+5. Generate private proposals after authorizing metadata transmission:
+
+```bash
+PYTHONPATH=backend python -m app.onboarding.table_intelligence
+PYTHONPATH=backend python -m app.onboarding.table_intelligence --propose --allow-metadata-to-provider
+```
+
+   Not all physical metadata is provider-eligible: sensitive and
+   credential-like identifiers are intentionally omitted. Review the draft
+   via the opt-in admin UI or the operator CLI. Confirm all appropriate
+   descriptions and publish; verify the current binding and coverage.
+   Enable SEMANTIC_TABLE_REGISTRY_ENABLED=true only after review, restart the
+   application, and verify runtime behavior. Semantic ranking is optional.
+6. Run the original reviewed benchmark against the same controlled database
+   snapshot and model configuration as the baseline, keeping reports private:
+
+```bash
+python scripts/acceptance/live_benchmark.py --email ADMIN_EMAIL --output storage/private/acceptance/after-reviewed.json --suite reviewed --confirm-live-model-calls
+```
+
+   For structural coverage, enable BENCHMARK_STRUCTURAL_SUITE_ENABLED=true,
+   restart and use --suite structural with a different output path.
+   The original 100-case suite stays separate from generated structural
+   smoke cases. Draft business expansion questions need independent review.
+7. Compare the original and new reviewed reports:
+
+```bash
+PYTHONPATH=backend python -m app.evaluation.compare_runs --before storage/private/acceptance/before-reviewed.json --after storage/private/acceptance/after-reviewed.json
+```
+
+   Only identical IDs, questions and categories are compared; reference
+   hashes are checked and missing legacy evidence is flagged. Results use
+   first attempts, not best-of-retry. Latency and call samples are reported
+   separately. The comparison cannot itself establish the same fixture,
+   provider or configuration, so record those externally.
+8. Obtain independent human SQL semantic reviews bound to each executed
+   first-attempt SQL hash and apply the existing release gate:
+
+```bash
+PYTHONPATH=backend python -m app.evaluation.release_gate --manifest backend/app/evaluation/questions.json --report storage/private/acceptance/after-reviewed.json --reviews storage/private/acceptance/independent-reviews.json --target 99 --minimum-cases 100
+```
+
+   A gate pass is not a production approval. Require a separate security and
+   operational review, rollback plan, and coverage assessment. Missing
+   evidence is not accuracy, and structural counts do not replace business
+   validation. On failure, retain the report, diagnose failing stages, fix
+   generically, and rerun on independent fixtures; never tune to case IDs.
+
+Rollback: revert the deployment to its prior tested revision and compatible
+configuration. Turn off descriptive runtime hints and ranking independently
+if needed; preserve the registry history. Do not run a destructive migration
+downgrade on a populated application database without a reviewed backup and
+recovery plan.

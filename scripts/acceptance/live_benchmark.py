@@ -81,9 +81,13 @@ def run(args):
     token=call(args.port,"/api/auth/login",body={"email":args.email,"password":getpass.getpass("Administrator password: ")})["access_token"]
     context=call(args.port,"/api/company/context",token=token)
     cases=call(args.port,"/api/benchmark/cases",token=token)["cases"]
+    if args.suite=="reviewed":
+        cases=[c for c in cases if c.get("category")!="structural_smoke"]
+    elif args.suite=="structural":
+        cases=[c for c in cases if c.get("category")=="structural_smoke"]
     if not cases or len({c["id"] for c in cases})!=len(cases):
         raise ValueError("Invalid benchmark case list")
-    report={"company":context,"started_at":now(),"cases":[{**c,"attempts":[],"result":None} for c in cases]}
+    report={"company":context,"suite":args.suite,"started_at":now(),"cases":[{**c,"attempts":[],"result":None} for c in cases]}
     # Exclusive reservation: never overwrite a previous run.
     fd=os.open(path,os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
     os.close(fd)
@@ -131,6 +135,7 @@ def main():
     parser.add_argument("--output",type=Path,required=True)
     parser.add_argument("--port",type=int,default=8000)
     parser.add_argument("--timeout",type=int,default=600)
+    parser.add_argument("--suite",choices=["reviewed","structural","all"],default="reviewed")
     parser.add_argument("--confirm-live-model-calls",action="store_true")
     args=parser.parse_args()
     if not args.confirm_live_model_calls or args.timeout<=0:
