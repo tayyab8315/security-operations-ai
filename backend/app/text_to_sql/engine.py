@@ -288,7 +288,19 @@ class TextToSQLEngine:
     # ------------------------------------------------------------------
     # Main entry (spec §5.13)
     # ------------------------------------------------------------------
-    def ask(
+    def ask(self, question: str, **kwargs) -> QueryOutcome:
+        started = perf_counter()
+        self._stage_ms = {}
+        outcome = self._ask(question, **kwargs)
+        outcome.verification["engine_elapsed_ms"] = round((perf_counter()-started)*1000)
+        outcome.verification["engine_stage_ms"] = dict(self._stage_ms)
+        outcome.verification["llm_task_usage"] = self._task_usage
+        return outcome
+
+    def _stage(self, name, started):
+        self._stage_ms[name] = self._stage_ms.get(name, 0) + round((perf_counter()-started)*1000)
+
+    def _ask(
         self,
         question: str,
         *,
@@ -330,8 +342,11 @@ class TextToSQLEngine:
         # Approved question templates remain reference fixtures. Dynamic
         # semantic contracts can now be compiled without asking the LLM for SQL.
         symbolic_enabled = getattr(self.settings, "sql_symbolic_enabled", True)
+        stage_started = perf_counter()
         metadata = catalog_input(self.catalog, role)
         all_definitions = definitions_for_schema(self.catalog, metadata)
+        self._stage("catalog", stage_started)
+        stage_started = perf_counter()
         requirements = None
         requirement_status = "disabled"
         extraction_codes = []
@@ -357,7 +372,9 @@ class TextToSQLEngine:
                 # contract is REQUIRED before any execution.
                 requirement_status = "invalid_output_review_pending"
                 extraction_codes = list(exc.codes)
+        self._stage("requirements", stage_started)
         requirement_payload = requirements.model_dump() if requirements is not None else None
+        stage_started = perf_counter()
 
         def select_schema(messages):
             def check(candidate):
@@ -437,6 +454,7 @@ class TextToSQLEngine:
             outcome.usage = {"llm_calls": self._llm_calls, "prompt_tokens": self._prompt_tokens,
                              "completion_tokens": self._completion_tokens}
             return outcome
+        self._stage("schema_selection", stage_started)
         view = self.catalog.filtered_schema(role, linked.tables)
         schema_text = self.catalog.render_schema_text(view)
         definitions = definitions_for_schema(self.catalog, view)
@@ -547,7 +565,7 @@ class TextToSQLEngine:
                     generated, self._model_used = pending.pop(0)
                 else:
                     generated = self._generate(messages)
-                    if attempt == 0 and complex_query:
+                    if attempt == 0 and complex_query and not self.settings.sql_adaptive_candidates_enabled:
                         candidates = [(generated, self._model_used)]
                         for _ in range(self.settings.sql_candidate_count - 1):
                             try:
@@ -824,12 +842,15 @@ class TextToSQLEngine:
                 else:
                     review_status = "model_accepted"
             failure_stage = "execution"
+            stage_started = perf_counter()
             try:
                 result = execute_sql(sql)
             except Exception as exc:  # noqa: BLE001
                 failure_codes = ["execution_failed"]
                 correction = _sanitize_error(f"execution error: {type(exc).__name__}: {exc}")
                 continue
+            finally:
+                self._stage("execution", stage_started)
 
             failure_stage = "result_verification"
             verification = self._verify(plan, sql, result)

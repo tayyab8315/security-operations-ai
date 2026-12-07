@@ -19,6 +19,10 @@ from __future__ import annotations
 import json
 import re
 import uuid
+import math
+from time import perf_counter
+from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 
 from langgraph.graph import END, START, StateGraph, MessagesState
 
@@ -401,11 +405,18 @@ class ChatWorkflow:
         # retry a denial. Execute each approved branch exactly once.
         db_question=state.get("sub_db_question") or state["resolved_question"]
         doc_question=state.get("sub_doc_question") or state["resolved_question"]
-        try:
-            db=self._run_database(state,db_question)
-        except AppError:
-            db={"status":"error","rows":[]}
-        doc=self._run_documents(state,doc_question)
+        def database():
+            try:
+                return self._run_database(state,db_question)
+            except AppError:
+                return {"status":"error","rows":[]}
+        if getattr(getattr(self,"settings",None),"hybrid_parallel_enabled",False):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                db_future=pool.submit(copy_context().run,database)
+                doc_future=pool.submit(copy_context().run,self._run_documents,state,doc_question)
+                db,doc=db_future.result(),doc_future.result()
+        else:
+            db,doc=database(),self._run_documents(state,doc_question)
         trace=[{"tool":"query_database","status":db.get("status"),"executed":True},
                {"tool":"search_documents","status":doc.get("status"),"executed":True}]
         return {"db_result": db, "doc_result": doc,
@@ -520,6 +531,15 @@ class ChatWorkflow:
         if route == "hybrid" and db.get("status") != "ok" and doc.get("status") != "evidence":
             db_message=_text("access_denied" if db.get("status")=="denied" else "technical_error",language)
             return {"final_answer": db_message+" "+_text("technical_error" if doc.get("status")=="error" else "insufficient",language)}
+
+        if route == "database" and getattr(getattr(self,"settings",None),"sql_fast_response_enabled",False):
+            fast = verified_database_response(db, language)
+            if fast is not None:
+                verification = dict(state.get("verification") or {})
+                verification.update({"answer_numbers_checked":True,"draft_accepted":True,
+                    "reflection_checks":0,"reflection_status":"deterministic_verified_result",
+                    "deterministic_fallback":False,"response_strategy":"verified_result"})
+                return {"final_answer":fast,"citations":[],"verification":verification}
 
         facts: list[str] = []
         if db.get("status") == "ok":
@@ -649,20 +669,31 @@ class ChatWorkflow:
     # ------------------------------------------------------------------
     # Graph assembly + service entry point
     # ------------------------------------------------------------------
+    def _timed_node(self, name, node):
+        def run(state):
+            started=perf_counter()
+            try:
+                return node(state)
+            finally:
+                times=getattr(self,"_node_ms",None)
+                if times is not None:
+                    times[name]=times.get(name,0)+round((perf_counter()-started)*1000)
+        return run
+
     def graph(self):
         if self._graph is None:
             builder = StateGraph(ChatState)
-            builder.add_node("context", self.node_context)
-            builder.add_node("supervisor", self.node_supervisor)
-            builder.add_node("database", self.node_database)
-            builder.add_node("document", self.node_document)
-            builder.add_node("hybrid", self.node_hybrid)
-            builder.add_node("general", self.node_general)
-            builder.add_node("metadata", self.node_metadata)
-            builder.add_node("clarify", self.node_clarify)
-            builder.add_node("verification", self.node_verification)
-            builder.add_node("respond", self.node_respond)
-            builder.add_node("persist", self.node_persist)
+            builder.add_node("context", self._timed_node("context", self.node_context))
+            builder.add_node("supervisor", self._timed_node("supervisor", self.node_supervisor))
+            builder.add_node("database", self._timed_node("database", self.node_database))
+            builder.add_node("document", self._timed_node("document", self.node_document))
+            builder.add_node("hybrid", self._timed_node("hybrid", self.node_hybrid))
+            builder.add_node("general", self._timed_node("general", self.node_general))
+            builder.add_node("metadata", self._timed_node("metadata", self.node_metadata))
+            builder.add_node("clarify", self._timed_node("clarify", self.node_clarify))
+            builder.add_node("verification", self._timed_node("verification", self.node_verification))
+            builder.add_node("respond", self._timed_node("respond", self.node_respond))
+            builder.add_node("persist", self._timed_node("persist", self.node_persist))
             builder.add_edge(START, "context")
             builder.add_edge("context", "supervisor")
             builder.add_conditional_edges(
@@ -689,6 +720,8 @@ class ChatWorkflow:
              business_user_id: int | None, conversation_id: int,
              message: str) -> dict:
         self._llm_calls = 0
+        self._node_ms = {}
+        started = perf_counter()
         initial: ChatState = {
             "request_id": uuid.uuid4().hex,
             "conversation_id": conversation_id,
@@ -723,6 +756,11 @@ class ChatWorkflow:
                               and db_result.get("status") == "ok"
                               and db_result.get("sql") else None),
             "verification": {**(result.get("verification") or {}),
+                             "performance": {"workflow_elapsed_ms":round((perf_counter()-started)*1000),
+                                             "node_ms":dict(self._node_ms),
+                                             "engine_elapsed_ms":(db_result.get("verification") or {}).get("engine_elapsed_ms"),
+                                             "engine_stage_ms":(db_result.get("verification") or {}).get("engine_stage_ms",{}),
+                                             "engine_llm_task_usage":(db_result.get("verification") or {}).get("llm_task_usage",{})},
                              "routing": result.get("routing_diagnostics") or {},
                              "schema_selection": {k: v for k, v in (db_result.get("verification") or {}).items()
                                                   if k in ("schema_selection_error", "attempts", "schema_selection_recovery")},
@@ -733,6 +771,27 @@ class ChatWorkflow:
                 "engine_llm_calls": db_usage.get("llm_calls", 0),
             },
         }
+
+
+def verified_database_response(db, language):
+    """Render only reviewed, verified empty results or one finite numeric cell."""
+    review = db.get("verification") or {}
+    if db.get("status") != "ok" or review.get("verified") is not True or review.get("semantic_review") not in ("model_accepted","model_accepted_reconciled"):
+        return None
+    if language not in ("english","roman_urdu","urdu"):
+        return None
+    rows, columns = db.get("rows"), db.get("columns")
+    if rows == []:
+        return {"english":"No matching records were found.","roman_urdu":"Koi matching record nahi mila.","urdu":"کوئی مماثل ریکارڈ نہیں ملا۔"}[language]
+    if not isinstance(rows,list) or len(rows)!=1 or not isinstance(columns,list) or len(columns)!=1:
+        return None
+    if not isinstance(rows[0],dict) or set(rows[0])!=set(columns):
+        return None
+    value=rows[0][columns[0]]
+    if type(value) not in (int,float) or isinstance(value,float) and not math.isfinite(value):
+        return None
+    label={"english":"Result","roman_urdu":"Natija","urdu":"نتیجہ"}[language]
+    return f"{label}: {value}."
 
 
 _NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")

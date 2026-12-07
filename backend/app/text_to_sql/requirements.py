@@ -164,6 +164,7 @@ SYSTEM = (
 
 
 def requirement_messages(question, *, original_question, previous_questions, previous_clarification, definitions=None, entity_rules=None, conversation_context=None, authorized_catalog=None):
+    from app.text_to_sql.schema_selection import compact_catalog
     return [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": json.dumps({
                 "original_question": original_question, "resolved_question": question,
@@ -172,7 +173,7 @@ def requirement_messages(question, *, original_question, previous_questions, pre
                 "conversation_context": conversation_context or {},
                 "confirmed_metrics": METRICS,
                 "approved_entities": rule_payload(entity_rules),
-                "authorized_catalog": authorized_catalog or {},
+                "authorized_catalog": compact_catalog(authorized_catalog or {}),
                 "business_definitions": definitions or [],
             }, ensure_ascii=False, separators=(",", ":"))}]
 

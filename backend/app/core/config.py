@@ -81,6 +81,10 @@ class Settings(BaseSettings):
     routing_scope_review_enabled: bool = True
     sql_independent_planning_enabled: bool = False
     sql_candidate_count: int = Field(default=1, ge=1, le=3)
+    sql_adaptive_candidates_enabled: bool = True  # generate alternatives only on failure
+    sql_fast_response_enabled: bool = True  # verified empty/numeric scalar results
+    llm_turn_budget_seconds: float = Field(default=45.0, ge=5, le=300)
+    hybrid_parallel_enabled: bool = True
     sql_symbolic_enabled: bool = True  # supported contracts compile deterministically
     sql_semantic_requirements_enabled: bool = True  # independent intent before SQL generation
     # Per-task overrides; empty string means "use gemini_model".
