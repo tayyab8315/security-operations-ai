@@ -25,12 +25,23 @@ def assess(manifest,report,reviews,*,target=99.0,min_cases=100):
         raise ValueError("Report does not match manifest IDs")
     if any(actual[i].get("question")!=c["question"] for i,c in expected.items()):
         raise ValueError("Report questions differ from reviewed manifest")
-    count=0;semantic=0;passed=0;missing_review=0
+    count=0;semantic=0;passed=0;missing_review=0;unbound_reference=0
     for i,case in actual.items():
         attempts=case.get("attempts") or []
         if not attempts:
             continue
         first=attempts[0]
+        reference=expected[i].get("reference_sql")
+        if reference is not None:
+            expected_digest=sql_hash(reference)
+            supplied=case.get("reference_sha256")
+            actual_sql=first.get("reference_sql")
+            if supplied is not None and supplied!=expected_digest:
+                raise ValueError("Manifest reference hash changed")
+            if actual_sql is not None and (not isinstance(actual_sql,str) or sql_hash(actual_sql)!=expected_digest):
+                raise ValueError("Executed reference SQL changed")
+            if supplied is None and actual_sql is None:
+                unbound_reference+=1
         if first.get("id")!=i:
             raise ValueError("Attempt ID mismatch")
         count+=1
@@ -50,10 +61,12 @@ def assess(manifest,report,reviews,*,target=99.0,min_cases=100):
     reasons=[]
     if n<min_cases: reasons.append("insufficient_suite_size")
     if count!=n: reasons.append("incomplete_first_attempts")
+    if unbound_reference: reasons.append("unbound_reference_cases")
     if result_accuracy<target: reasons.append("result_accuracy_below_target")
     if semantic_accuracy<target: reasons.append("independently_reviewed_semantic_accuracy_below_target")
     return {"total":n,"first_attempts":count,"result_passed":passed,"semantic_passed":semantic,
             "missing_or_nonpassing_semantic_reviews":missing_review,
+            "unbound_reference_cases":unbound_reference,
             "full_suite_first_attempt_result_accuracy":round(result_accuracy,4),
             "full_suite_first_attempt_semantic_accuracy":round(semantic_accuracy,4),
             "target":target,"minimum_cases":min_cases,"benchmark_gate_passed":not reasons,"reasons":reasons,

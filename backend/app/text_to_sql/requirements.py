@@ -20,6 +20,7 @@ from sqlglot.optimizer.scope import Scope, traverse_scope
 from app.semantic_layer.metrics import METRICS, MetricId, confirmed_metric
 from app.company.entity_rules import check_rule_catalog, get_entity_rules, legacy_entity, rule_payload, foreign_keys_to
 from app.text_to_sql.correctness import conjuncts
+from app.text_to_sql.physical_requirements import PhysicalAggregate, PhysicalGrouping, PhysicalPredicate, PhysicalExistence, check_physical_catalog, physical_errors
 from app.workflows.interpretation import INTERPRETATION_RULES
 
 
@@ -73,6 +74,11 @@ class Requirements(BaseModel):
     entity_counts: list[EntityCount] = Field(default_factory=list, max_length=24)
     entity_population: str | None = Field(default=None, max_length=64)
     entity_existence: list[EntityExistence] = Field(default_factory=list, max_length=24)
+    physical_aggregates: list[PhysicalAggregate] = Field(default_factory=list, max_length=24)
+    physical_grouping: PhysicalGrouping | None = None
+    physical_predicates: list[PhysicalPredicate] = Field(default_factory=list, max_length=24)
+    physical_existence: list[PhysicalExistence] = Field(default_factory=list, max_length=12)
+    unique_output_indices: list[int] = Field(default_factory=list, max_length=20)
     # Compatibility input, normalized to the same generic checks.
     guard_counts: list[GuardCount] = Field(default_factory=list, max_length=24)
     guard_population: Literal["any", "employed", "former"] | None = None
@@ -88,7 +94,9 @@ class Requirements(BaseModel):
     def check_indices(self):
         if self.outputs is not None and (not self.outputs or any(not x.strip() for x in self.outputs)):
             raise ValueError("Explicit output list cannot be empty")
-        indices = self.percentage_outputs + [x.output_index for x in [*self.guard_counts, *self.entity_counts] if x.output_index is not None]
+        if len(set(self.unique_output_indices)) != len(self.unique_output_indices):
+            raise ValueError("Duplicate output grain indices")
+        indices = self.unique_output_indices + self.percentage_outputs + [x.output_index for x in [*self.guard_counts, *self.entity_counts, *self.physical_aggregates] if x.output_index is not None]
         if any(i < 0 or i > 99 or (self.outputs is not None and i >= len(self.outputs)) for i in indices):
             raise ValueError("Output obligation index outside projection")
         if self.simple_metric is not None and self.outputs is not None and len(self.outputs) != 1:
@@ -127,7 +135,12 @@ SYSTEM = (
     "not the entity being counted or searched in a subquery. Use null unless the approved entity describes the outer population exactly. "
     "entity_existence: use for explicit presence/absence of an approved eligible entity related to the returned rows, "
     "with negated=true for absence. Not for an event related to a root entity unless the event itself is registered. "
-    "Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
+    "Ordinary physical-table questions are supported even without a registered business entity. Use the authorized catalog to distinguish physical rows, attributes and registered business entities. Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
+    "For ordinary physical-table measures not represented by an approved entity, physical_aggregates can describe an explicitly requested plain COUNT, SUM, AVG, MIN or MAX output: exact authorized table, ordered column list (empty only for COUNT of physical rows), distinct and zero-based output index. Do not use for ratios, arithmetic across measures, or ambiguous lineage. Keep the full business conditions in instructions. Do not substitute physical requirements for approved entity semantics. "
+    "physical_predicates: explicit AND-connected root WHERE conditions on exact authorized physical columns, only when the original intent clearly specifies that literal and operator. Use [] for conditions inside aggregate expressions, ON, OR, subqueries, relative dates, implicit status meanings or ambiguous scope. Do not guess values. Do not use them to replace registered business rules. "
+    "physical_existence: explicit direct related-table presence/absence for unregistered physical entities; root_table and related_table must have a declared FK, and negated is true for absence. Use [] for self joins, indirect paths, ambiguous roots or business eligibility beyond plain related record existence; retain all such constraints in instructions. "
+    "unique_output_indices: zero-based output columns jointly identifying one requested result row, only when explicitly requested and all identifying fields are projected. Use [] otherwise; do not infer uniqueness from names or measures. This checks returned row duplicates, not completeness. "
+    "physical_grouping describes an explicit GROUP BY of exact physical table columns only; use null for derived expressions, implicit grain, or uncertain grouping. "
     "For absence of a related record, use the record entity, not a positively related owner entity, when the record is registered. "
     "When the same table is used in multiple roles, describe the returned/grouped population rather than the joined measurement. "
     "For a percentage, do not confuse its numerator population with its output population. "
@@ -143,7 +156,7 @@ SYSTEM = (
 )
 
 
-def requirement_messages(question, *, original_question, previous_questions, previous_clarification, definitions=None, entity_rules=None, conversation_context=None):
+def requirement_messages(question, *, original_question, previous_questions, previous_clarification, definitions=None, entity_rules=None, conversation_context=None, authorized_catalog=None):
     return [{"role": "system", "content": SYSTEM},
             {"role": "user", "content": json.dumps({
                 "original_question": original_question, "resolved_question": question,
@@ -152,6 +165,7 @@ def requirement_messages(question, *, original_question, previous_questions, pre
                 "conversation_context": conversation_context or {},
                 "confirmed_metrics": METRICS,
                 "approved_entities": rule_payload(entity_rules),
+                "authorized_catalog": authorized_catalog or {},
                 "business_definitions": definitions or [],
             }, ensure_ascii=False)}]
 
@@ -427,7 +441,9 @@ def _obligations(requirements):
     return result, populations
 
 
-def check_registered_requirements(requirements, rules=None):
+def check_registered_requirements(requirements, rules=None, *, authorized_catalog=None):
+    if authorized_catalog is not None:
+        check_physical_catalog(requirements, authorized_catalog)
     rules = get_entity_rules() if rules is None else rules
     counts, populations = _obligations(requirements)
     if (any(item.entity_id not in rules for item, _ in counts) or any(name not in rules for name, _ in populations)
@@ -510,11 +526,32 @@ def _scaled_operand(node, scope, scopes):
     return None, scope
 
 
+def _percentage_core(node, scope, scopes):
+    """Peel a single CASE with a zero/NULL fallback for unit checking.
+
+    This proves only scale, not correctness of the guard condition. The
+    independent reviewer must still verify denominator and zero semantics.
+    """
+    core, scope = _projection_expression(node, scope, scopes)
+    if isinstance(core, exp.Case) and core.this is None:
+        branches = core.args.get("ifs") or []
+        default = core.args.get("default")
+        if len(branches) == 1:
+            value = branches[0].args.get("true")
+            def fallback(x):
+                return x is None or isinstance(x, exp.Null) or _numeric(x, 0)
+            if fallback(value) and default is not None and not fallback(default):
+                return _projection_expression(default, scope, scopes)
+            if fallback(default) and value is not None and not fallback(value):
+                return _projection_expression(value, scope, scopes)
+    return core, scope
+
+
 def _percentage_scaled(node, scope, scopes):
     # Prove scaling of the fraction, not an arbitrary x100 somewhere
     # inside a denominator or a sibling expression. This is deliberately
     # a unit check, not proof of the numerator and denominator semantics.
-    core, scope = _projection_expression(node, scope, scopes)
+    core, scope = _percentage_core(node, scope, scopes)
     if isinstance(core, exp.Div):
         numerator, _ = _scaled_operand(core.this, scope, scopes)
         denominator, _ = _scaled_operand(core.expression, scope, scopes)
@@ -524,9 +561,43 @@ def _percentage_scaled(node, scope, scopes):
     return isinstance(fraction, (exp.Div, exp.Avg))
 
 
-def _existence_ok(root, scopes, obligation, rule, catalog):
-    """Conservative proof of a mandatory correlated EXISTS/NOT EXISTS."""
+def _inner_join_existence(root, rule, catalog):
+    """Positive existence via an FK-connected mandatory inner join path.
+
+    Does not prove root grain, DISTINCT, or absence; those are separate
+    obligations. A nullable or unrelated joined row cannot prove existence.
+    """
     from app.text_to_sql.correctness import key_pairs
+    sources = physical(root)
+    if len(sources) != len(root.selected_sources):
+        return False
+    joins = root.expression.args.get("joins") or []
+    joined = {j.this.alias_or_name.lower() for j in joins}
+    initial = set(sources) - joined
+    if len(initial) != 1:
+        return False
+    connected = set(initial)
+    for join in joins:
+        right = join.this.alias_or_name.lower()
+        if right not in sources or _side(join) not in ("", "INNER"):
+            continue
+        if str(join.args.get("kind") or "").upper() not in ("", "INNER"):
+            continue
+        conditions = _on(join)
+        if any(all(_equal_keys(conditions, left, a, right, b) for a, b in pairs)
+               for left in connected
+               for pairs in key_pairs(catalog, sources[left], sources[right]) if pairs):
+            connected.add(right)
+    return any(alias not in initial and sources[alias] == rule.table
+               and not _nullable(root, alias) and _eligible(root, alias, rule)
+               and _related_ok(root, alias, rule) for alias in connected)
+
+
+def _existence_ok(root, scopes, obligation, rule, catalog):
+    """Prove positive mandatory joins or correlated EXISTS/NOT EXISTS."""
+    from app.text_to_sql.correctness import key_pairs
+    if not obligation.negated and _inner_join_existence(root, rule, catalog):
+        return True
     for predicate in _where(root):
         node = predicate
         negated = isinstance(node, exp.Not)
@@ -596,7 +667,7 @@ def _population_ok(scope, rule, scopes, seen=None):
 def _count_component(node,scope,scopes,component):
     if component=="whole":
         return node,scope
-    core,owner=_projection_expression(node,scope,scopes)
+    core,owner=_percentage_core(node,scope,scopes)
     if isinstance(core,exp.Mul):
         part,owner=_scaled_operand(core,owner,scopes)
         core,owner=_projection_expression(part,owner,scopes)
@@ -612,17 +683,18 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
     try:
         check_registered_requirements(requirements, rules)
         obligations, populations = _obligations(requirements)
-        if requirements.outputs is None and not obligations and not populations and not requirements.percentage_outputs and not requirements.entity_existence:
+        if requirements.outputs is None and not obligations and not populations and not requirements.percentage_outputs and not requirements.entity_existence and not requirements.physical_aggregates and not requirements.physical_grouping and not requirements.physical_predicates and not requirements.physical_existence:
             return []
         for name in {item.entity_id for item, _ in obligations} | {name for name, _ in populations} | {item.entity_id for item in requirements.entity_existence}:
             check_rule_catalog(rules[name], catalog)
+        check_physical_catalog(requirements, {name: {"columns": catalog.table(name).column_names()} for name in catalog.table_names()})
         tree = qualified_tree(sql, catalog)
         scopes = {id(s.expression): s for s in traverse_scope(tree) if isinstance(s.expression, exp.Select)}
         root = scopes.get(id(tree))
         if root is None:
             return ["semantic_shape_unproved"]
         projections = tree.expressions
-        errors = []
+        errors = physical_errors(requirements, root, scopes, catalog)
         expected = projection_count(requirements)
         if expected is not None and len(projections) != expected:
             errors.append("explicit_projection_mismatch")
@@ -658,7 +730,7 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
         return ["semantic_lineage_unresolved"]
 
 
-def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=None):
+def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=None, authorized_catalog=None):
     """Accept a replacement only with explicit independent approval and
     fresh deterministic proof. Never weaken already-proven obligations.
 
@@ -671,21 +743,23 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
             or not review["correction_reason"].strip()):
         raise ValueError("Explicit independent contract correction required")
     revised=Requirements.model_validate(review.get("revised_requirements"))
-    check_registered_requirements(revised)
+    check_registered_requirements(revised, authorized_catalog=authorized_catalog)
     if revised.simple_metric!=locked_metric:
         raise ValueError("Confirmed metric cannot change in review")
     if previous is not None:
+        if previous.unique_output_indices and previous.unique_output_indices != revised.unique_output_indices:
+            raise ValueError("Explicit output grain cannot be discarded or changed during pre-execution repair")
         if previous.outputs is not None and revised.outputs is None:
             raise ValueError("Explicit output contract cannot be discarded")
         # Preserve every individually proven obligation; an unrelated
         # failed requirement is not permission to remove a good one.
         neutral=Requirements(outputs=None,simple_metric=None,percentage_outputs=[],instructions=[])
-        for field in ("entity_counts","guard_counts","entity_existence","percentage_outputs"):
+        for field in ("entity_counts","guard_counts","entity_existence","percentage_outputs","physical_aggregates","physical_predicates","physical_existence"):
             for item in getattr(previous,field):
                 single=neutral.model_copy(update={field:[item]})
                 if not semantic_requirement_errors(single,sql,catalog) and item not in getattr(revised,field):
                     raise ValueError("Previously proven obligation removed")
-        for field in ("entity_population","guard_population"):
+        for field in ("entity_population","guard_population","physical_grouping"):
             value=getattr(previous,field)
             if value is not None:
                 single=neutral.model_copy(update={field:value})
@@ -696,7 +770,9 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
             if not semantic_requirement_errors(single,sql,catalog) and len(revised.outputs)!=len(previous.outputs):
                 raise ValueError("Previously proven output shape changed")
     if not (revised.outputs or revised.entity_counts or revised.entity_population or revised.entity_existence
-            or revised.guard_counts or revised.guard_population or revised.percentage_outputs or revised.instructions):
+            or revised.guard_counts or revised.guard_population or revised.percentage_outputs or revised.instructions
+            or revised.physical_aggregates or revised.physical_grouping or revised.unique_output_indices
+            or revised.physical_predicates or revised.physical_existence):
         raise ValueError("Empty replacement contract")
     if semantic_requirement_errors(revised,sql,catalog):
         raise ValueError("Replacement requirements still unproved")

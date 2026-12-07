@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from threading import Lock
+from app.evaluation.compare_runs import reference_hash
 from time import perf_counter
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -22,7 +23,8 @@ _run_lock = Lock()
 
 @router.get("/cases")
 def list_cases(user: CurrentUser = Depends(admin)):
-    return {"cases": [{key: value for key, value in case.items() if key != "reference_sql"}
+    return {"cases": [{**{key: value for key, value in case.items() if key != "reference_sql"},
+                       "reference_sha256": reference_hash(case["reference_sql"])}
                       for case in cases().values()]}
 
 

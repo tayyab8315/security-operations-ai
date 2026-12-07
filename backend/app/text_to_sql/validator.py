@@ -37,7 +37,8 @@ FORBIDDEN_NODES = (
 )
 DENIED_FUNCTIONS = {
     "LOAD_FILE", "SLEEP", "BENCHMARK", "GET_LOCK", "RELEASE_LOCK",
-    "IS_FREE_LOCK", "MASTER_POS_WAIT", "WAIT_FOR_EXECUTED_GTID_SET",
+    "IS_FREE_LOCK", "IS_USED_LOCK", "RELEASE_ALL_LOCKS", "MASTER_POS_WAIT", "WAIT_FOR_EXECUTED_GTID_SET",
+    "LAST_INSERT_ID", "FOUND_ROWS", "ROW_COUNT", "CONNECTION_ID", "CURRENT_USER", "SYSTEM_USER", "SESSION_USER", "USER",
 }
 
 
@@ -54,6 +55,12 @@ def validate_sql(sql: str, role: Role, catalog: Catalog | None = None) -> Valida
     errors: list[str] = []
     if not sql or not sql.strip():
         return ValidationResult(False, ["empty SQL"])
+    # MariaDB/MySQL executable comments and optimizer hints can change
+    # server behavior without surviving AST parsing. Reject these marker
+    # sequences conservatively, even in literals; no normalization/rewrite
+    # of the statement that will actually execute.
+    if any(marker in sql.lower() for marker in ("/*!","/*m!","/*+")):
+        return ValidationResult(False, ["executable SQL comments and optimizer hints are forbidden"])
     try:
         statements = sqlglot.parse(sql, read="mysql")
     except Exception as exc:  # noqa: BLE001 - fail closed on any parse problem
@@ -72,6 +79,11 @@ def validate_sql(sql: str, role: Role, catalog: Catalog | None = None) -> Valida
     for node_type in FORBIDDEN_NODES:
         if list(tree.find_all(node_type)):
             errors.append(f"forbidden construct: {node_type.__name__}")
+    # Reject session variables, assignment expressions and locking reads.
+    # Check class names to remain compatible with the pinned parser's AST.
+    for node in tree.walk():
+        if type(node).__name__ in {"Parameter", "SessionParameter", "PropertyEQ", "Lock"}:
+            errors.append("session variables, assignments and locking reads are forbidden")
     for func in tree.find_all((exp.Anonymous, exp.Func)):
         name = ""
         if isinstance(func, exp.Anonymous):
@@ -167,6 +179,8 @@ def validate_sql(sql: str, role: Role, catalog: Catalog | None = None) -> Valida
     try:
         errors.extend(join_errors(resolved, catalog))
         errors.extend(fanout_errors(resolved, catalog))
+        from app.text_to_sql.grain import sibling_fanout_errors
+        errors.extend(sibling_fanout_errors(resolved, catalog))
     except Exception:
         errors.append("could not verify JOIN relationships")
 

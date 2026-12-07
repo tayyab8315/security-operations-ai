@@ -90,7 +90,7 @@ def index_chunks(client: QdrantClient, *, document: dict, chunks: list[dict]) ->
             )
         )
     if points:
-        client.upsert(collection_name=collection_name(), points=points)
+        client.upsert(collection_name=collection_name(), points=points, wait=True)
 
 
 def delete_document_points(client: QdrantClient, doc_id: int) -> None:
@@ -100,6 +100,7 @@ def delete_document_points(client: QdrantClient, doc_id: int) -> None:
         return
     client.delete(
         collection_name=collection_name(),
+        wait=True,
         points_selector=FilterSelector(
             filter=Filter(must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))])
         ),
@@ -157,4 +158,5 @@ def hybrid_search(
             "dense_score": entry["dense_score"],
         })
     results.sort(key=lambda r: r["rrf_score"], reverse=True)
-    return results[:top_k]
+    from app.rag.access import authorized_candidates
+    return authorized_candidates(results, user_id=user_id, role=role)[:top_k]

@@ -143,3 +143,23 @@ def test_guard_scope_requires_mandatory_filter_for_every_alias():
     assert check("SELECT a.user_id FROM attendance_records a JOIN leave_requests l "
                  "ON a.user_id = l.user_id WHERE a.user_id = 7 AND l.user_id = 7",
                  7, ["attendance_records", "leave_requests"])
+
+
+@pytest.mark.parametrize("sql", [
+    "SELECT user_id FROM users /*! WHERE status=1 */",
+    "SELECT user_id FROM users /*M! WHERE status=1 */",
+    "SELECT /*+ SET_VAR(max_execution_time=999999) */ user_id FROM users",
+    "SELECT @value FROM users",
+    "SELECT @@version FROM users",
+    "SELECT @value := user_id FROM users",
+    "SELECT user_id FROM users FOR UPDATE",
+    "SELECT user_id FROM users LOCK IN SHARE MODE",
+    "SELECT LAST_INSERT_ID(user_id) FROM users",
+    "SELECT RELEASE_ALL_LOCKS() FROM users",
+])
+def test_execution_parser_boundary_and_session_operations_rejected(sql):
+    assert not validate_sql(sql,Role.admin).ok
+
+
+def test_ordinary_comments_and_named_columns_remain_supported():
+    assert validate_sql("SELECT /* explanation */ user_id FROM users",Role.admin).ok

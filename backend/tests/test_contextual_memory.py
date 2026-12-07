@@ -191,3 +191,24 @@ def test_scope_refusal_is_not_overridden_by_context_recovery(monkeypatch):
     result=turn(w,"Unrelated request")
     assert result["route"]=="technical_error"
     assert len(e.calls)==1 and g.routing_calls==3
+
+
+def test_language_switch_followup_preserves_constraints_and_current_language(monkeypatch):
+    w,g,e=workflow(monkeypatch,[
+        db("Count patrol scans at site 4 in November 2026",language="english",
+           intent={"operation":"count","entity":"patrol scans","requested_filters":["site 4","November 2026"]}),
+        db("List the IDs of patrol scans at site 4 in November 2026","follow_up","spanish",
+           {"operation":"list","entity":"patrol scans","requested_filters":["site 4","November 2026"]}),
+        db("List the IDs of patrol scans at site 4 in October 2026","correction","roman_urdu",
+           {"operation":"list","entity":"patrol scans","requested_filters":["site 4","October 2026"]}),
+    ])
+    assert turn(w,"Count patrol scans at site 4 in November 2026")["route"]=="database"
+    assert turn(w,"Ahora muestra sus identificadores")["language"]=="spanish"
+    assert e.calls[-1][0]=="List the IDs of patrol scans at site 4 in November 2026"
+    assert e.calls[-1][1]["data_intent"]["requested_filters"]==["site 4","November 2026"]
+    result=turn(w,"October k btao")
+    assert result["language"]=="roman_urdu"
+    assert e.calls[-1][1]["original_question"]=="October k btao"
+    assert e.calls[-1][1]["data_intent"]["requested_filters"]==["site 4","October 2026"]
+    assert e.calls[-1][1]["conversation_context"]["relation"]=="correction"
+    assert len(e.calls)==3

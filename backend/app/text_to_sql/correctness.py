@@ -74,9 +74,24 @@ def join_errors(tree, catalog):
                     matches |= any(required <= pairs for required in
                                    key_pairs(catalog, physical[left], physical[right]))
                 else:
-                    # Existing scope validation verifies columns. Do not claim
-                    # that this fallback verifies the derived relationship.
-                    matches |= bool(pairs)
+                    from app.text_to_sql.grain import projection_origin
+                    # If both sides trace to physical columns, demand a
+                    # complete declared relationship. Unknown expressions
+                    # remain advisory-review cases, not proven relationships.
+                    origins = {}
+                    unresolved = False
+                    for a,b in pairs:
+                        x = projection_origin(exp.column(a,table=left),scope)
+                        y = projection_origin(exp.column(b,table=right),scope)
+                        if x is None or y is None:
+                            unresolved = True
+                            continue
+                        origins.setdefault((x[0],y[0]),set()).add((x[1],y[1]))
+                    if origins:
+                        matches |= any(required <= actual for (t,u),actual in origins.items()
+                                       for required in key_pairs(catalog,t,u))
+                    elif unresolved:
+                        matches |= bool(pairs)
             if not matches:
                 errors.append(f"JOIN for {right} lacks a complete declared key relationship or derived-source equality")
             prior.add(right)
@@ -237,9 +252,7 @@ def fanout_errors(tree, catalog):
             for group in info.foreign_key_groups or [[fk] for fk in info.foreign_keys]:
                 cols = {fk["column"] for fk in group}
                 unique = bool(info.primary_key) and set(info.primary_key) <= cols
-                unique |= len(cols) == 1 and any(
-                    c.name in cols and c.key == "UNI" for c in info.columns
-                )
+                unique |= any(set(key) <= cols for key in info.unique_keys)
                 if unique:
                     continue
                 for parent, parent_name in physical.items():
@@ -291,7 +304,7 @@ def synthetic_status_errors(sql, synthetic_columns):
 
 
 def aggregate_lineage_errors(tree, catalog):
-    """Conservative direct physical FK count check for filtered LEFT JOINs.
+    """Conservative direct physical FK count and bare measure check for filtered LEFT JOINs.
 
     Does not claim complete derived-table or CTE lineage.
     """
@@ -336,3 +349,70 @@ def aggregate_lineage_errors(tree, catalog):
                     if isinstance(operand, exp.Column) and operand.table.lower() == foreign.table.lower() and operand.name.lower() == foreign.name.lower():
                         errors.append("Filtered LEFT JOIN count can bypass eligibility; count the joined entity key instead, or isolate an independent metric in a separate aggregation")
     return errors
+
+
+def filtered_measure_errors(tree, catalog):
+    """Find ambiguous bare SUM/AVG over a child before a filtered parent lookup.
+
+    An ON predicate on a later nullable lookup does not restrict the measure
+    input. Require a conditional measure, a mandatory match, or isolated
+    aggregation. Independent measures may be isolated rather than silently
+    changing their population. This is a conservative shape check, not a
+    general proof of requested filter semantics.
+    """
+    errors = []
+    for scope in traverse_scope(tree):
+        if not isinstance(scope.expression, exp.Select):
+            continue
+        sources = {a.lower(): s.name.lower() for a, (_, s) in scope.selected_sources.items()
+                   if isinstance(s, exp.Table)}
+        for join in scope.expression.args.get("joins") or []:
+            right = join.this.alias_or_name.lower()
+            if right not in sources or str(join.args.get("side") or "").upper() != "LEFT":
+                continue
+            predicates = conjuncts(join.args.get("on"))
+            for left, name in sources.items():
+                if left == right:
+                    continue
+                info = catalog.table(name)
+                target = catalog.table(sources[right])
+                if not info or not target or not target.primary_key:
+                    continue
+                groups = info.foreign_key_groups or [[fk] for fk in info.foreign_keys]
+                for group in groups:
+                    if not group or not all(fk["referenced_table"] == sources[right] for fk in group):
+                        continue
+                    if {fk["referenced_column"] for fk in group} != set(target.primary_key):
+                        continue
+                    pairs = {frozenset(((left, fk["column"]), (right, fk["referenced_column"]))) for fk in group}
+                    def edge(p):
+                        if isinstance(p, exp.EQ) and isinstance(p.this, exp.Column) and isinstance(p.expression, exp.Column):
+                            return frozenset(( (p.this.table.lower(), p.this.name.lower()),
+                                               (p.expression.table.lower(), p.expression.name.lower()) ))
+                        return None
+                    if not pairs.issubset({edge(p) for p in predicates}):
+                        continue
+                    if not any(p is not None and edge(p) not in pairs
+                               and any(c.table.lower() == right for c in p.find_all(exp.Column))
+                               for p in predicates):
+                        continue
+                    # A mandatory WHERE comparison or explicit IS NOT NULL
+                    # can make this nullable join a required match.
+                    where = scope.expression.args.get("where")
+                    required = False
+                    for p in conjuncts(where.this) if where is not None else []:
+                        if isinstance(p, (exp.EQ, exp.NEQ, exp.GT, exp.GTE, exp.LT, exp.LTE)):
+                            required |= any(isinstance(c, exp.Column) and c.table.lower() == right
+                                            and isinstance(v, exp.Literal)
+                                            for c, v in ((p.this, p.expression), (p.expression, p.this)))
+                        if isinstance(p, exp.Not) and isinstance(p.this, exp.Is) and isinstance(p.this.this, exp.Column) and isinstance(p.this.expression, exp.Null):
+                            required |= p.this.this.table.lower() == right
+                    if required:
+                        continue
+                    for measure in scope.expression.find_all(exp.Sum, exp.Avg):
+                        if measure.find_ancestor(exp.Select) is not scope.expression:
+                            continue
+                        operand = measure.this
+                        if isinstance(operand, exp.Column) and operand.table.lower() == left:
+                            errors.append("filtered_left_join_measure_unproved")
+    return list(dict.fromkeys(errors))

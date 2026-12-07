@@ -76,6 +76,7 @@ class Settings(BaseSettings):
     llm_model_cooldown_seconds: float = 60.0
     sql_approved_queries_enabled: bool = False  # legacy setting; production SQL is always generated
     sql_schema_drift_check: bool = False
+    sql_schema_detailed_drift_check: bool = False  # optional types/indexes comparison
     sql_semantic_review_enabled: bool = True
     routing_scope_review_enabled: bool = True
     sql_independent_planning_enabled: bool = False
@@ -102,6 +103,11 @@ class Settings(BaseSettings):
     company_pilot_enabled: bool = False  # separate, operator-prepared admin-only deployment
     company_onboarding_ui_enabled: bool = False  # explicit operator opt-in for private drafts
     schema_catalog_path: str = "docs/schema_catalog.json"
+    semantic_table_review_ui_enabled: bool = False  # explicitly enable current-company review
+    benchmark_relationship_suite_enabled: bool = False  # optional FK smoke suite
+    benchmark_structural_suite_enabled: bool = False  # separate catalog-derived smoke suite
+    semantic_schema_rank_enabled: bool = False  # optional local embedding hints, no hard pruning
+    semantic_table_registry_enabled: bool = False  # reviewed descriptive hints; admin-only initially
     schema_semantic_enabled: bool = True
     schema_min_semantic_score: float = 0.30
     rag_adaptive_enabled: bool = True
@@ -111,9 +117,9 @@ class Settings(BaseSettings):
     document_max_size_mb: int = 20
     embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     qdrant_documents_collection: str = "documents"
-    rag_top_k: int = 5
-    rag_candidate_k: int = 30
-    rag_min_dense_score: float = 0.22
+    rag_top_k: int = Field(default=5, ge=1, le=30)
+    rag_candidate_k: int = Field(default=30, ge=1, le=100)
+    rag_min_dense_score: float = Field(default=0.22, ge=0, le=1)
     chunk_target_chars: int = 800
     chunk_overlap_chars: int = 100
     spreadsheet_max_rows: int = 20000

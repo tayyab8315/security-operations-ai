@@ -82,3 +82,7 @@ module, so the repo history mirrors the phased plan.
 ## GitHub Codespaces (development/testing)
 
 Use the [Codespaces setup guide](docs/codespaces.md). The dev container installs Python, Node, native MariaDB, PostgreSQL, Redis, Qdrant and OCR dependencies. Supply the reviewed SQL dump under gitignored `storage/private/` and LLM keys via Codespaces Secrets. The application starts on private port 8000; the original dump is never committed or modified.
+
+### Universal schema intelligence and acceptance
+
+See [operator runbook and architecture increments](docs/universal_schema_intelligence.md) for structural discovery, reviewed metadata, schema drift, independent validation, benchmark comparison and production acceptance. Live model accuracy is an explicit verification gate, not a guarantee.

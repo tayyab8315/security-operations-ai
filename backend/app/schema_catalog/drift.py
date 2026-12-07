@@ -77,17 +77,22 @@ def inspect_live(catalog=None):
 _lock = Lock()
 _last_success = None
 _last_catalog = None
+_last_detailed = False
 
 
-def ensure_current(catalog):
-    global _last_success, _last_catalog
+def ensure_current(catalog, *, detailed=False):
+    global _last_success, _last_catalog, _last_detailed
     with _lock:
-        if _last_catalog is catalog and _last_success is not None and monotonic() - _last_success < 60:
+        if _last_catalog is catalog and _last_detailed == detailed and _last_success is not None and monotonic() - _last_success < 60:
             return []
         errors = inspect_live(catalog)
+        if not errors and detailed:
+            from app.schema_catalog.change_tracking import detailed_live_errors
+            errors = detailed_live_errors()
         if not errors:
             _last_success = monotonic()
             _last_catalog = catalog
+            _last_detailed = detailed
         else:
             _last_success = None
         return errors

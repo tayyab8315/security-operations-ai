@@ -78,7 +78,8 @@ class QueryContract(StrictModel):
     root: str
     person: Person | None = None
     entity_id: str | None = None
-    mode: Literal["root_rows", "root_aggregate"]
+    mode: Literal["root_rows", "root_aggregate", "root_grouped"]
+    group_by: list[Column] = Field(default_factory=list, max_length=20)
     filters: list[Predicate] = Field(default_factory=list, max_length=24)
     existence: list[Existence] = Field(default_factory=list, max_length=12)
     outputs: list[Output] = Field(min_length=1, max_length=20)
@@ -237,7 +238,7 @@ class Compiler:
     def output(self, contract, output):
         alias = identifier(output.alias)
         if output.operation == "column":
-            if contract.mode != "root_rows" or output.column is None or output.relation is not None or output.distinct or output.zero_if_empty or output.round_digits is not None:
+            if contract.mode not in ("root_rows", "root_grouped") or output.column is None or output.relation is not None or output.distinct or output.zero_if_empty or output.round_digits is not None:
                 raise UnsupportedContract("Invalid root projection")
             expr = self.column([contract.root], ["r"], output.column)
         elif output.relation is not None:
@@ -265,7 +266,7 @@ class Compiler:
                     raise UnsupportedContract("Potential count fan-out; use distinct entity key")
             expr = "(SELECT " + self.aggregate(names, aliases, output) + tail + ")"
         else:
-            if contract.mode != "root_aggregate":
+            if contract.mode not in ("root_aggregate", "root_grouped"):
                 raise UnsupportedContract("Root aggregate mixed with root projections")
             expr = self.aggregate([contract.root], ["r"], output)
         if output.round_digits is not None:
@@ -284,10 +285,25 @@ class Compiler:
         for exists in contract.existence:
             _, _, tail = self.relation(root, exists.relation)
             conditions.append(("NOT EXISTS" if exists.negated else "EXISTS") + " (SELECT 1" + tail + ")")
+        group_refs = []
+        if contract.mode == "root_grouped":
+            if not contract.group_by or not any(o.operation != "column" for o in contract.outputs):
+                raise UnsupportedContract("Grouped aggregate needs dimensions and measures")
+            group_refs = [self.column([root], ["r"], c) for c in contract.group_by]
+            if len(set(group_refs)) != len(group_refs):
+                raise UnsupportedContract("Duplicate grouping dimensions")
+            dimensions = [self.column([root], ["r"], o.column) for o in contract.outputs
+                          if o.operation == "column" and o.column is not None]
+            if not set(dimensions).issubset(group_refs):
+                raise UnsupportedContract("Every projected dimension must be grouped")
+        elif contract.group_by:
+            raise UnsupportedContract("Grouping requires root_grouped mode")
         outputs = [self.output(contract, o) for o in contract.outputs]
         sql = "SELECT " + ", ".join(outputs) + " FROM " + root + " r"
         if conditions:
             sql += " WHERE " + " AND ".join(conditions)
+        if group_refs:
+            sql += " GROUP BY " + ", ".join(group_refs)
         plan = QueryPlan(intent="list" if contract.mode == "root_rows" else "aggregate",
                          tables=sorted(self.tables), expected_columns=[o.alias for o in contract.outputs])
         return PlanAndSQL(plan=plan, sql=sql)
@@ -331,10 +347,12 @@ CONTRACT_INSTRUCTIONS = (
     "For queries fully expressible in the restricted QueryContract schema, include query_contract. "
     "It is a formal description, NOT SQL. Use root_rows for one row per root entity (including independent "
     "related aggregates and existence or absence tests). Use root_aggregate for scalar aggregates of root rows. "
+    "Use root_grouped with group_by for root-column dimensions and root aggregates; every projected dimension must be grouped. "
     "A column step of 0 refers to root; steps 1..N refer to successive related tables. "
     "Every relationship step names its exact table and the side owning the declared foreign key "
     "(previous or next), and all FK columns if ambiguous. Relation filters constrain related rows only. "
-    "Set entity_id to an approved entity on the root or relationship step whose table matches its definition. "
+    "Set entity_id to an approved entity only when its definition exactly matches the request. "
+    "Ordinary physical-table records need no entity ID: use null and explicit authorized columns and predicates. "
     "For entities requiring related records, use the base entity and explicit approved related path and filters, "
     "or fall back to dynamic SQL when the relationship cannot be represented. Preserve zero related counts via correlated aggregation. "
     "Include exactly the requested output fields in requested order. Never add a filter or join "

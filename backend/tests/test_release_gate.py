@@ -25,3 +25,16 @@ def test_incomplete_and_retry_cannot_inflate_gate():
     a["cases"][2]["question"]="Modified"
     with pytest.raises(ValueError):
         assess(m,a,r)
+
+
+def test_reference_binding_is_required_for_real_manifests():
+    m,a,r=fixture()
+    for c in m:
+        c["reference_sql"]="SELECT COUNT(*) FROM machines"
+    assert not assess(m,a,r)["benchmark_gate_passed"]
+    for c in a["cases"]:
+        c["reference_sha256"]=sql_hash("SELECT COUNT(*) FROM machines")
+    assert assess(m,a,r)["benchmark_gate_passed"]
+    a["cases"][0]["attempts"][0]["reference_sql"]="SELECT COUNT(*) FROM different_table"
+    with pytest.raises(ValueError):
+        assess(m,a,r)

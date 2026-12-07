@@ -157,3 +157,21 @@ class DocumentChunk(Base):
     page: Mapped[int | None] = mapped_column(Integer, nullable=True)
     char_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     point_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+
+class SemanticTableRevision(Base):
+    """Reviewed descriptive metadata snapshots; application database only."""
+    __tablename__ = "semantic_table_revisions"
+    __table_args__ = (UniqueConstraint("company_id", "revision", name="uq_semantic_company_revision"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    company_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    schema_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    scope_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    tables: Mapped[dict] = mapped_column(JSON, nullable=False)
+    actor: Mapped[str] = mapped_column(String(320), nullable=False)
+    source_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    rollback_from: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
