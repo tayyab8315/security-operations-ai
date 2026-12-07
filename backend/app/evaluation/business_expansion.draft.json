@@ -1,0 +1,50 @@
+[
+  {
+    "id": "draft_patrol_scans_per_run",
+    "category": "business_expansion_draft",
+    "question": "For every patrol run, show its ID and number of scan records, including runs with no scans.",
+    "reference_sql": "SELECT r.patrol_run_id, COUNT(s.patrol_scan_id) AS scan_count FROM patrol_runs r LEFT JOIN patrol_scans s ON s.patrol_run_id=r.patrol_run_id GROUP BY r.patrol_run_id"
+  },
+  {
+    "id": "draft_patrol_checkpoints_per_sequence",
+    "category": "business_expansion_draft",
+    "question": "For each patrol sequence, return its ID and count of distinct checkpoints referenced by its steps, including sequences without steps.",
+    "reference_sql": "SELECT q.patrol_sequence_id, COUNT(DISTINCT s.patrol_checkpoint_id) AS checkpoint_count FROM patrol_sequences q LEFT JOIN patrol_sequence_steps s ON s.patrol_sequence_id=q.patrol_sequence_id GROUP BY q.patrol_sequence_id"
+  },
+  {
+    "id": "draft_incident_activity",
+    "category": "business_expansion_draft",
+    "question": "For every site incident, return its ID, number of event records and number of attachments, including incidents with neither.",
+    "reference_sql": "SELECT i.site_incident_id, COUNT(DISTINCT e.site_incident_event_id) AS event_count, COUNT(DISTINCT a.site_incident_attachment_id) AS attachment_count FROM site_incidents i LEFT JOIN site_incident_events e ON e.site_incident_id=i.site_incident_id LEFT JOIN site_incident_attachments a ON a.site_incident_id=i.site_incident_id GROUP BY i.site_incident_id"
+  },
+  {
+    "id": "draft_incident_without_attachment",
+    "category": "business_expansion_draft",
+    "question": "List the IDs of site incidents that have no attachment record.",
+    "reference_sql": "SELECT i.site_incident_id FROM site_incidents i WHERE NOT EXISTS (SELECT 1 FROM site_incident_attachments a WHERE a.site_incident_id=i.site_incident_id)"
+  },
+  {
+    "id": "draft_sites_documents_and_incidents",
+    "category": "business_expansion_draft",
+    "question": "For every site, return its ID and the separate counts of its site documents and site incidents, including zero counts.",
+    "reference_sql": "SELECT s.site_id, COUNT(DISTINCT d.site_document_id) AS document_count, COUNT(DISTINCT i.site_incident_id) AS incident_count FROM sites s LEFT JOIN site_documents d ON d.site_id=s.site_id LEFT JOIN site_incidents i ON i.site_id=s.site_id GROUP BY s.site_id"
+  },
+  {
+    "id": "draft_patrol_assignments_by_sequence",
+    "category": "business_expansion_draft",
+    "question": "Har patrol sequence ki ID aur us se linked patrol assignments ki total tadaad batao, zero assignments wali sequences bhi include karo.",
+    "reference_sql": "SELECT q.patrol_sequence_id, COUNT(a.patrol_assignment_id) AS assignment_count FROM patrol_sequences q LEFT JOIN patrol_assignments a ON a.patrol_sequence_id=q.patrol_sequence_id GROUP BY q.patrol_sequence_id"
+  },
+  {
+    "id": "draft_site_snapshots",
+    "category": "business_expansion_draft",
+    "question": "Para cada sitio, devuelve su ID y la cantidad de registros de instantáneas de salud, incluidos los sitios sin instantáneas.",
+    "reference_sql": "SELECT s.site_id, COUNT(h.site_health_snapshot_id) AS snapshot_count FROM sites s LEFT JOIN site_health_snapshots h ON h.site_id=s.site_id GROUP BY s.site_id"
+  },
+  {
+    "id": "draft_incident_categories",
+    "category": "business_expansion_draft",
+    "question": "Site incident records ko category ke hisab se group karo aur har category mein records ki tadaad batao.",
+    "reference_sql": "SELECT category, COUNT(*) AS incident_count FROM site_incidents GROUP BY category"
+  }
+]

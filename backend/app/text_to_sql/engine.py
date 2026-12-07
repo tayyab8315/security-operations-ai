@@ -334,6 +334,7 @@ class TextToSQLEngine:
         all_definitions = definitions_for_schema(self.catalog, metadata)
         requirements = None
         requirement_status = "disabled"
+        extraction_codes = []
         if getattr(self.settings, "sql_semantic_requirements_enabled", True):
             try:
                 extracted = decide(call=lambda prompt: self._call_llm(prompt, task="planning"),
@@ -355,7 +356,7 @@ class TextToSQLEngine:
                 # defect. A complete, independently reviewed replacement
                 # contract is REQUIRED before any execution.
                 requirement_status = "invalid_output_review_pending"
-                outcome.verification["requirement_extraction_codes"] = list(exc.codes)
+                extraction_codes = list(exc.codes)
         requirement_payload = requirements.model_dump() if requirements is not None else None
 
         def select_schema(messages):
@@ -511,7 +512,15 @@ class TextToSQLEngine:
                         definitions = definitions_for_schema(self.catalog, view)
                         examples = retrieve_examples(question, expanded.tables, role=role)
                         decision = revised
+                        symbolic_candidate = None
+                        complex_query = len(expanded.tables) >= 3
                         planning_hint = ""
+                except DecisionFailure as exc:
+                    if exc.category == "provider_error":
+                        failure_stage = "provider_error"
+                        failure_codes = list(exc.codes)
+                        outcome.error = "Authorized schema reselection unavailable; query not executed."
+                        break
                 except Exception:
                     pass  # Previously validated authorized schema remains safe.
             outcome.attempts = attempt + 1
@@ -599,6 +608,11 @@ class TextToSQLEngine:
                 correction = _sanitize_error("; ".join(validation.errors))
                 continue
 
+            if not set(validation.tables).issubset(view):
+                failure_codes = ["selected_schema_mismatch"]
+                correction = "SQL references tables outside the provided authorized schema."
+                continue
+
             if role == Role.admin and set(validation.tables).issubset(view) and row_scope_ok(
                     sql, business_user_id, validation.tables, scope_columns(get_company_profile(), role)):
                 diagnostic = {"attempt": attempt + 1, "sql": sql[:20000], "stage": "pending", "codes": [],
@@ -633,10 +647,6 @@ class TextToSQLEngine:
             if plan.tables and set(t.casefold() for t in plan.tables) != set(validation.tables):
                 failure_codes = ["plan_table_mismatch"]
                 correction = "plan tables must exactly match physical SQL tables"
-                continue
-            if not set(validation.tables).issubset(view):
-                failure_codes = ["selected_schema_mismatch"]
-                correction = "SQL references tables outside the provided authorized schema."
                 continue
 
             # Guard row-scope: enforced on the validated AST, never in prompts alone.
@@ -841,6 +851,7 @@ class TextToSQLEngine:
                                          "attempts": outcome.attempts, "symbolic_status": symbolic_reason})
         outcome.verification.update({"retry_trace": retry_trace, "schema_reselected": schema_reselected,
                                      "duplicate_negative_review_calls_avoided": avoided_review_calls,
+                                     "requirement_extraction_codes": extraction_codes,
                                      "llm_task_usage": self._task_usage})
         outcome.usage = {
             "llm_calls": self._llm_calls,

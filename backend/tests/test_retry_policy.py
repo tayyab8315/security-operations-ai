@@ -54,3 +54,31 @@ def test_physical_schema_requirements():
         physical_aggregates=[{"table":"widgets","operation":"count","output_index":0}],
         physical_grouping={"dimensions":[{"table":"parts","column":"kind"}]})
     assert required_physical_tables(req)=={"widgets","parts"}
+
+
+def test_engine_repeated_rejected_candidate_is_not_reviewed_or_executed_again(monkeypatch):
+    from app.text_to_sql import engine
+    from app.database.models import Role
+    from app.core.config import get_settings
+    calls=[]
+    class Gateway:
+        def chat(self,*,task,messages,**kwargs):
+            calls.append(task)
+            if task=="planning" and "Independently extract" in messages[0]["content"]:
+                return response({"outputs":None,"simple_metric":None,"percentage_outputs":[],"instructions":["List role codes"]})
+            if task=="planning":
+                return response({"tables":["roles"]})
+            if task=="sql":
+                return response({"plan":{"intent":"list","tables":["roles"],"expected_columns":["role_code"]},
+                    "sql":"SELECT role_code FROM roles"})
+            return response({"accepted":False,"reason":"Fixture rejection"})
+    def forbidden(sql):
+        pytest.fail("A rejected candidate must never execute")
+    monkeypatch.setattr(engine,"execute_sql",forbidden)
+    settings=get_settings().model_copy(update={"sql_symbolic_enabled":False,"sql_independent_planning_enabled":False})
+    out=engine.TextToSQLEngine(settings=settings,gateway=Gateway()).ask("List role codes",role=Role.admin)
+    assert out.status=="error"
+    assert calls.count("verification")==1
+    assert calls.count("planning")==2
+    assert out.verification["duplicate_negative_review_calls_avoided"]==2
+    assert out.verification["llm_task_usage"]["verification"]["calls"]==1

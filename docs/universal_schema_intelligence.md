@@ -214,3 +214,30 @@ rows for duplicate keys. Empty results do not establish grain, and observed
 uniqueness does not prove all expected rows were returned. The live benchmark
 CLI reports first-attempt accuracy by category in addition to the overall
 score. A nonempty independent fixture demonstrates sibling fanout errors.
+
+
+## Increment 7: bounded stage-specific recovery and measurement
+
+The engine only requests full schema reselection for an explicit missing
+physical requirement or an authorized candidate outside the selected scope.
+One reselection is allowed per request, never for a locked confirmed metric.
+Independent review uses a strict boolean decision with one bounded format
+repair. A valid rejection is not retried as a format error. Exact identical
+negative review inputs are remembered only inside the current request; no
+approval, SQL result, or authorization is cached. Every candidate still runs
+mandatory validation and row scope checks. Verification diagnostics include
+task-level call counts, token totals, provider-call elapsed time and errors,
+retry stages and avoided duplicate negative reviews. This instrumentation
+does not measure server-wide latency or provider-internal retry counts.
+The redundant re-rendered SQL AST was removed from reviewer prompts; actual
+SQL and the authorized schema remain.
+
+Eight additional independently authored business-shaped reference questions
+are stored in backend/app/evaluation/business_expansion.draft.json. They
+cover patrols, incidents, documents and site snapshots, including zero-match
+counts, distinct independent measures, anti-joins and multilingual questions.
+They are draft evaluation artifacts, not approved business definitions or
+runtime examples. Do not merge into the scored manifest before independent
+semantic review and nonempty reference execution on a disposable fixture.
+The original reviewed 100-case manifest and release gate remain unchanged.
+No measured live latency or accuracy improvement is claimed.
