@@ -116,9 +116,9 @@ class Settings(BaseSettings):
     document_max_size_mb: int = 20
     embedding_model: str = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     qdrant_documents_collection: str = "documents"
-    rag_top_k: int = 5
-    rag_candidate_k: int = 30
-    rag_min_dense_score: float = 0.22
+    rag_top_k: int = Field(default=5, ge=1, le=30)
+    rag_candidate_k: int = Field(default=30, ge=1, le=100)
+    rag_min_dense_score: float = Field(default=0.22, ge=0, le=1)
     chunk_target_chars: int = 800
     chunk_overlap_chars: int = 100
     spreadsheet_max_rows: int = 20000

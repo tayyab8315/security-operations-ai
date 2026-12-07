@@ -30,7 +30,7 @@ from app.llm.gateway import OpenRouterGateway
 from app.llm.structured import decide, DecisionFailure
 from app.rag import service as rag_service
 from app.text_to_sql.engine import TextToSQLEngine
-from app.workflows.agent_tools import run_hybrid_tools, check_draft
+from app.workflows.agent_tools import check_draft
 from app.workflows.response_format import route_instructions, route_format_error
 from app.workflows import intent
 from app.workflows.context import (reset_for_principal, prompt_context, previous_user_questions, persist_context)
@@ -345,10 +345,12 @@ class ChatWorkflow:
             conversation_context=({"relation":state.get("context_relation"),"interpreted_utterance":state.get("interpreted_utterance") or None,**prompt_context(state)}
                                   if state.get("is_follow_up") else {}),
         )
-        rows = [_jsonable(r) for r in outcome.rows]
+        # A successful status without verification is not usable evidence.
+        verified = outcome.status == "ok" and outcome.verification.get("verified") is True
+        rows = [_jsonable(r) for r in outcome.rows] if verified else []
         return {
-            "status": outcome.status,
-            "summary": outcome.summary,
+            "status": outcome.status if outcome.status != "ok" or verified else "error",
+            "summary": outcome.summary if verified or outcome.status != "ok" else None,
             "rows": rows,
             "columns": outcome.columns,
             "verification": outcome.verification,
@@ -368,9 +370,13 @@ class ChatWorkflow:
 
     def _run_documents(self, state: ChatState, question: str) -> dict:
         query = self._doc_query_for(state, question)
-        results = rag_service.retrieve(
-            query=query, user_id=state["user_id"], role=state["role"]
-        )
+        try:
+            results = rag_service.retrieve(
+                query=query, user_id=state["user_id"], role=state["role"]
+            )
+        except Exception:
+            # Never use stale passages or leak backend exception details.
+            return {"status":"error","chunks":[],"query_used":query}
         if not results:
             return {"status": "insufficient_evidence", "chunks": [], "query_used": query}
         best_dense = max((r.get("dense_score") or 0.0) for r in results)
@@ -390,18 +396,18 @@ class ChatWorkflow:
         return {"doc_result": res, "doc_query": res.get("query_used", "")}
 
     def node_hybrid(self, state: ChatState) -> dict:
-        def call(messages, tools):
-            self._llm_calls += 1
-            return self.gateway.chat(task="planning", messages=messages, tools=tools)
-
-        db, doc, trace = run_hybrid_tools(
-            question=state["resolved_question"],
-            db_question=state.get("sub_db_question") or state["resolved_question"],
-            doc_question=state.get("sub_doc_question") or state["resolved_question"],
-            call=call,
-            database=lambda q: self._run_database(state, q),
-            documents=lambda q: self._run_documents(state, q),
-        )
+        # The supervisor already produced standalone source questions.
+        # A second unconstrained planner can silently change a filter or
+        # retry a denial. Execute each approved branch exactly once.
+        db_question=state.get("sub_db_question") or state["resolved_question"]
+        doc_question=state.get("sub_doc_question") or state["resolved_question"]
+        try:
+            db=self._run_database(state,db_question)
+        except AppError:
+            db={"status":"error","rows":[]}
+        doc=self._run_documents(state,doc_question)
+        trace=[{"tool":"query_database","status":db.get("status"),"executed":True},
+               {"tool":"search_documents","status":doc.get("status"),"executed":True}]
         return {"db_result": db, "doc_result": doc,
                 "doc_query": doc.get("query_used", ""), "tool_trace": trace}
 
@@ -602,12 +608,15 @@ class ChatWorkflow:
                 reflection_status = "unavailable"
                 break
         if draft is None:
-            # Deterministic fallback: verified summary + first passage.
+            # Never present a raw unreviewed passage as an answer. Preserve
+            # only verified DB facts and explicitly disclose the missing part.
             parts = []
             if db.get("status") == "ok":
                 parts.append(db.get("summary") or "")
-            if chunks:
-                parts.append(chunks[0]["text"][:400] + " [1]")
+            if route in ("documents","hybrid"):
+                parts.append(_text("insufficient", language))
+            if route=="hybrid" and db.get("status")!="ok":
+                parts.append(_text("access_denied" if db.get("status")=="denied" else "technical_error", language))
             draft = " ".join(p for p in parts if p) or _text("insufficient", language)
 
         citations: list[dict] = []

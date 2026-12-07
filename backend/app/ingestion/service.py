@@ -37,6 +37,10 @@ class UploadValidationError(AppError):
 
 def _validate(filename: str, data: bytes) -> str:
     settings = get_settings()
+    if (not filename or len(filename)>240 or filename in ('.','..') or
+            any(c in filename for c in ('/', '\\', ':')) or
+            any(ord(c)<32 for c in filename) or filename.rstrip(' .')!=filename):
+        raise UploadValidationError("Invalid upload filename")
     ext = Path(filename).suffix.lower()
     if ext not in ALLOWED_EXTENSIONS:
         raise UploadValidationError(f"File type not allowed: {ext or filename}")
@@ -62,7 +66,9 @@ def ingest_document(
     settings = get_settings()
     ext = _validate(filename, data)
     sha = hashlib.sha256(data).hexdigest()
-    roles = allowed_roles or list(ALL_ROLES)
+    roles = list(ALL_ROLES) if allowed_roles is None else list(dict.fromkeys(allowed_roles))
+    if not set(roles).issubset(ALL_ROLES):
+        raise UploadValidationError("Invalid document audience")
 
     existing = (
         db.query(Document)
@@ -91,7 +97,10 @@ def ingest_document(
     doc_dir = settings.document_storage_root / str(doc.id)
     doc_dir.mkdir(parents=True, exist_ok=True)
     stored_path = doc_dir / filename
-    stored_path.write_bytes(data)
+    # Exclusive creation avoids overwriting an existing file or following
+    # a pre-existing file symlink. The configured root is operator-owned.
+    with stored_path.open('xb') as handle:
+        handle.write(data)
 
     ocr_engine: str | None = None
     try:
@@ -132,13 +141,21 @@ def ingest_document(
         db.flush()
         chunk["db_id"] = row.id
 
-    client = rag_store.get_client()
-    rag_store.index_chunks(
-        client,
-        document={"id": doc.id, "title": doc.title, "owner_id": owner_id,
-                  "allowed_roles": roles},
-        chunks=chunks,
-    )
+    try:
+        client = rag_store.get_client()
+        rag_store.index_chunks(
+            client,
+            document={"id": doc.id, "title": doc.title, "owner_id": owner_id,
+                      "allowed_roles": roles},
+            chunks=chunks,
+        )
+    except Exception:
+        # A partially indexed document is never retrievable: the app DB
+        # status is authoritative, even if vector cleanup is unavailable.
+        db.rollback()
+        doc.status = "failed"
+        db.commit()
+        raise UploadValidationError("Document indexing failed") from None
     for chunk in chunks:
         row = db.query(DocumentChunk).filter(DocumentChunk.id == chunk["db_id"]).one()
         row.point_id = chunk.get("point_id")

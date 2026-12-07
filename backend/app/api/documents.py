@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, File, Form, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.auth.deps import CurrentUser, get_current_user
@@ -24,8 +24,14 @@ async def upload_document(
     user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    data = await file.read()
-    roles = None
+    from app.core.config import get_settings
+    from app.ingestion.service import UploadValidationError
+    limit=get_settings().document_max_size_mb*1024*1024
+    data = await file.read(limit+1)
+    if len(data)>limit:
+        raise UploadValidationError("File exceeds upload size limit")
+    # Non-admin uploads default to private, not company-wide sharing.
+    roles = None if user.role == Role.admin else []
     if allowed_roles:
         roles = [r.strip() for r in allowed_roles.split(",") if r.strip()]
         valid = {r.value for r in Role}
@@ -50,8 +56,8 @@ async def upload_document(
 
 
 class DocumentQuery(BaseModel):
-    question: str
-    top_k: int | None = None
+    question: str = Field(min_length=1,max_length=4000)
+    top_k: int | None = Field(default=None,ge=1,le=30)
 
 
 @router.post("/query")
