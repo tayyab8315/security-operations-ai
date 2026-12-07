@@ -81,6 +81,7 @@ class Settings(BaseSettings):
     routing_scope_review_enabled: bool = True
     sql_independent_planning_enabled: bool = False
     sql_candidate_count: int = Field(default=1, ge=1, le=3)
+    adaptive_execution_enabled: bool = True  # conservative route-specific execution
     sql_adaptive_candidates_enabled: bool = True  # generate alternatives only on failure
     sql_fast_response_enabled: bool = True  # verified empty/numeric scalar results
     llm_turn_budget_seconds: float = Field(default=45.0, ge=5, le=300)

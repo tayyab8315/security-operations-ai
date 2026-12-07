@@ -38,6 +38,8 @@ from app.text_to_sql.engine import TextToSQLEngine
 from app.workflows.agent_tools import check_draft
 from app.workflows.response_format import route_instructions, route_format_error
 from app.workflows import intent
+from app.workflows.adaptive import pure_social
+from app.semantic_layer.metrics import METRICS
 from app.workflows.context import (reset_for_principal, prompt_context, previous_user_questions, persist_context)
 from app.agents import conversation, schema_metadata
 from app.workflows.memory import get_checkpointer, thread_id_for
@@ -210,6 +212,14 @@ class ChatWorkflow:
             if any(s in low for s in _SENSITIVE) and "polic" not in low:
                 return {"route": "clarification", "denial": True,
                         "final_answer": _text("denial", language)}
+        if getattr(getattr(self,"settings",None),"adaptive_execution_enabled",False):
+            social = pure_social(raw,pending=bool(state.get("pending_clarification")))
+            if social is not None:
+                lang, act = social
+                return {"route":"general","detected_language":lang,"social_act":act,
+                        "context_relation":"new","is_follow_up":False,
+                        "final_answer":intent.social_fallback(act,lang),
+                        "routing_diagnostics":{"status":"ok","execution_path":"local_social","attempts":0}}
         previous = previous_user_questions(state)
         memory = prompt_context(state)
 
@@ -455,7 +465,15 @@ class ChatWorkflow:
     def node_general(self, state: ChatState) -> dict:
         language = state["detected_language"]
         route = state.get("route")
+        if (state.get("routing_diagnostics") or {}).get("execution_path")=="local_social":
+            return {"final_answer":state["final_answer"],"verification":{"response_strategy":"local_social"}}
         if route == "out_of_scope":
+            # Already independently classified; fixed approved scope refusal
+            # does not need draft generation or a second answer critic.
+            if (getattr(getattr(self,"settings",None),"adaptive_execution_enabled",False)
+                    and (state.get("routing_diagnostics") or {}).get("scope_review")=="agreed"
+                    and language in ("english","roman_urdu","urdu")):
+                return {"final_answer":intent.scope_reply(language),"verification":{"response_strategy":"reviewed_scope_refusal"}}
             return {"final_answer": conversation.respond(self, state)}
         if route == "spreadsheet":
             return {"final_answer": _text("spreadsheet", language)}
@@ -794,7 +812,7 @@ class ChatWorkflow:
 def verified_database_response(db, language):
     """Render only reviewed, verified empty results or one finite numeric cell."""
     review = db.get("verification") or {}
-    if db.get("status") != "ok" or review.get("verified") is not True or review.get("semantic_review") not in ("model_accepted","model_accepted_reconciled"):
+    if db.get("status") != "ok" or review.get("verified") is not True or review.get("semantic_review") not in ("model_accepted","model_accepted_reconciled","confirmed_compiler"):
         return None
     if language not in ("english","roman_urdu","urdu"):
         return None
@@ -808,8 +826,19 @@ def verified_database_response(db, language):
     value=rows[0][columns[0]]
     if type(value) not in (int,float) or isinstance(value,float) and not math.isfinite(value):
         return None
-    label={"english":"Result","roman_urdu":"Natija","urdu":"نتیجہ"}[language]
-    return f"{label}: {value}."
+    # Use only an independently confirmed registry metric, never an
+    # arbitrary model-created column alias as a semantic label.
+    metric=review.get("confirmed_metric")
+    if metric not in METRICS or columns != [metric] or type(value) is not int or value < 0:
+        return None
+    labels={
+        "active_employee_count":("There are currently {n} employees in the company.","Company mein is waqt {n} employees hain.","کمپنی میں اس وقت {n} ملازمین ہیں۔"),
+        "active_guard_count":("There are currently {n} employed guards.","Hamare paas is waqt {n} employed guards hain.","اس وقت {n} گارڈز ملازمت میں ہیں۔"),
+        "deployed_guard_count":("There are {n} employed guards with deployed assignments.","Hamare paas {n} deployed guards hain jo abhi employed hain.","اس وقت {n} ملازم گارڈز تعینات ہیں۔"),
+    }
+    if metric not in labels:
+        return None
+    return labels[metric][{"english":0,"roman_urdu":1,"urdu":2}[language]].format(n=value)
 
 
 _NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")

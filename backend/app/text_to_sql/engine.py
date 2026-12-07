@@ -53,6 +53,7 @@ from app.semantic_layer.metrics import DataIntent, METRICS
 from app.company.registry import get_company_profile
 from app.auth.row_policy import row_scope_ok, scope_columns
 from app.workflows.interpretation import INTERPRETATION_RULES
+from app.workflows.adaptive import eligible_metric, MetricConfirmation, metric_confirmation_messages
 
 MAX_CORRECTIONS = 2
 
@@ -353,7 +354,28 @@ class TextToSQLEngine:
         requirements = None
         requirement_status = "disabled"
         extraction_codes = []
-        if getattr(self.settings, "sql_semantic_requirements_enabled", True):
+        compact_metric = None
+        if (getattr(self.settings,"adaptive_execution_enabled",False) and symbolic_enabled
+                and getattr(self.settings,"sql_semantic_requirements_enabled",True)):
+            proposal=eligible_metric(DataIntent.model_validate(data_intent or {}),context,metadata)
+            if proposal is not None:
+                try:
+                    confirmation=decide(call=lambda prompt:self._call_llm(prompt,task="planning"),
+                        messages=metric_confirmation_messages(original_question),model=MetricConfirmation,
+                        stage="compact_metric_confirmation").value
+                    if confirmation.metric==proposal:
+                        compact_metric=proposal
+                        requirements=Requirements(outputs=["count"],simple_metric=proposal,
+                            percentage_outputs=[],instructions=[])
+                        requirement_status="compact_metric_confirmed"
+                except DecisionFailure as exc:
+                    if exc.category=="provider_error":
+                        outcome.error="Independent metric confirmation unavailable."
+                        outcome.verification={"failure_stage":"provider_error","failure_codes":list(exc.codes)}
+                        return outcome
+                    # Invalid or nonmatching confirmation falls back to full planning.
+                    extraction_codes=list(exc.codes)
+        if compact_metric is None and getattr(self.settings, "sql_semantic_requirements_enabled", True):
             try:
                 extracted = decide(call=lambda prompt: self._call_llm(prompt, task="planning"),
                     messages=requirement_messages(question, original_question=original_question,
@@ -404,7 +426,12 @@ class TextToSQLEngine:
         selection_recovery = "not_needed"
         try:
             try:
-                decision = select_schema(selection_messages(question, metadata, all_definitions, symbolic_enabled=symbolic_enabled, requirements=requirement_payload, **context))
+                if compact_metric is not None:
+                    decision=Selection(tables=METRICS[compact_metric]["required_tables"],
+                        simple_metric=compact_metric,explicit_projection_count=1)
+                    selection_recovery="compact_metric"
+                else:
+                    decision = select_schema(selection_messages(question, metadata, all_definitions, symbolic_enabled=symbolic_enabled, requirements=requirement_payload, **context))
             except DecisionFailure as first:
                 if first.category != "invalid_output" or not symbolic_enabled:
                     raise
@@ -719,7 +746,15 @@ class TextToSQLEngine:
                     "The replacement will be checked again; if unprovable, the query will not execute. "
                     "Replacement JSON schema: " + json.dumps(Requirements.model_json_schema(),ensure_ascii=False)
                 )
-            if requirement_status != "disabled" or symbolic_candidate is not None or self.settings.sql_semantic_review_enabled or original_question != question or locked_metric is not None:
+            compiler_confirmed = (compact_metric is not None and locked_metric==compact_metric
+                and strategy=="symbolic" and symbolic_candidate is not None
+                and sql==symbolic_candidate.sql and not obligation_errors and not rule_errors)
+            if compiler_confirmed:
+                # Router + independent original-question confirmation agree.
+                # Exact registered metric AST and all access/row-scope checks
+                # already passed. No additional LLM review of deterministic SQL.
+                review_status="confirmed_compiler"
+            elif requirement_status != "disabled" or symbolic_candidate is not None or self.settings.sql_semantic_review_enabled or original_question != question or locked_metric is not None:
                 try:
                     review_messages = [
                         {"role": "system", "content": "Independently review candidate MariaDB SQL. "

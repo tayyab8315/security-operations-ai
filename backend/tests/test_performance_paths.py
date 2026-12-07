@@ -12,8 +12,12 @@ def test_compact_catalog_retains_all_tables_columns_and_composite_fk():
 
 def test_verified_scalar_and_empty_response_without_model():
     db={"status":"ok","verification":{"verified":True,"semantic_review":"model_accepted"},"columns":["count"],"rows":[{"count":0}]}
-    assert verified_database_response(db,"english")=="Result: 0."
-    assert verified_database_response(db,"roman_urdu")=="Natija: 0."
+    assert verified_database_response(db,"english") is None
+    assert verified_database_response(db,"roman_urdu") is None
+    metric={**db,"columns":["active_employee_count"],"rows":[{"active_employee_count":6}],
+            "verification":{"verified":True,"semantic_review":"confirmed_compiler","confirmed_metric":"active_employee_count"}}
+    assert verified_database_response(metric,"english")=="There are currently 6 employees in the company."
+    assert "6 employees" in verified_database_response(metric,"roman_urdu")
     assert verified_database_response({**db,"rows":[]},"english")=="No matching records were found."
     assert verified_database_response({**db,"verification":{"verified":True}},"english") is None
     assert verified_database_response({**db,"rows":[{"count":"0"}]},"english") is None
@@ -37,3 +41,18 @@ def test_turn_budget_nested_and_restored(monkeypatch):
         with pytest.raises(budget.TurnBudgetExceeded):
             budget.remaining_seconds()
     assert budget.remaining_seconds() is None
+
+
+def test_social_and_metric_path_are_conservative():
+    from app.workflows.adaptive import pure_social,eligible_metric,metric_confirmation_messages
+    from app.semantic_layer.metrics import DataIntent
+    assert pure_social("Hi!") == ("english","greeting")
+    assert pure_social("Hi, how many employees?") is None
+    assert pure_social("thanks",pending=True) is None
+    hint=DataIntent(simple_metric="active_employee_count")
+    metadata={"users":{}}
+    assert eligible_metric(hint,{},metadata)=="active_employee_count"
+    assert eligible_metric(hint,{"previous_questions":["earlier request"]},metadata) is None
+    assert eligible_metric(hint,{}, {}) is None
+    assert eligible_metric(DataIntent(simple_metric="active_employee_count",dimensions=["role"]),{},metadata) is None
+    assert "original_question" in metric_confirmation_messages("How many employees?")[1]["content"]
