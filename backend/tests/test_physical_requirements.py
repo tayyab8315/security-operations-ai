@@ -82,6 +82,7 @@ def test_physical_nonnull_and_direct_existence():
     assert errs(e,good.replace("NOT EXISTS","EXISTS"))
     assert errs(e,good.replace("p.widget_id=w.id","p.line=w.id"))
     assert errs(e,good.replace("SELECT 1","SELECT COUNT(*)"))
+    assert errs(e,good.replace("p.widget_id=w.id","p.widget_id=w.id AND p.line=1"))
     p=e.model_copy(update={"physical_existence":[e.physical_existence[0].model_copy(update={"negated":False})]})
     assert not errs(p,"SELECT DISTINCT w.id FROM widgets w JOIN parts p ON p.widget_id=w.id")
     assert errs(p,"SELECT DISTINCT w.id FROM widgets w LEFT JOIN parts p ON p.widget_id=w.id")

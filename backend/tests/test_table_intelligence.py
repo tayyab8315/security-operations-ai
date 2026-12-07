@@ -99,3 +99,37 @@ def test_bundled_catalog_all_tables_and_relationships():
     assert set(inv) == {t["name"] for t in data["tables"]}
     assert len(inv) == data["table_count"]
     assert sum(len(t["foreign_keys"]) for t in inv.values()) == data["foreign_key_count"]
+
+
+def test_complete_bundled_catalog_discovery_with_scripted_provider():
+    """Full 101-table pipeline coverage, not real AI business knowledge."""
+    from app.core.config import get_settings
+    from app.database.models import Role
+    from app.schema_catalog.service import load_catalog
+    from app.semantic_layer.table_registry import current_binding
+    data=json.loads(get_settings().catalog_file.read_text(encoding="utf-8"))
+    catalog=load_catalog()
+    expected,visible=current_binding(catalog)
+    approved={name:{c.name for c in catalog.visible_columns(Role.admin,name)}
+              for name in catalog.table_names() if catalog.role_can_access_table(Role.admin,name)}
+    received=set()
+    def scripted(messages):
+        batch=json.loads(messages[-1]["content"])
+        assert not (received & set(batch))
+        for name, spec in batch.items():
+            assert spec==visible[name]
+        received.update(batch)
+        meanings={name:{"business_meaning":"Synthetic fixture description",
+            "row_grain":"Synthetic fixture grain",
+            "column_meanings":{col:"Synthetic fixture column" for col in spec["columns"]},
+            "synonyms":[],"review_questions":["Independent review required"]}
+            for name,spec in batch.items()}
+        return {"choices":[{"message":{"content":json.dumps({"tables":meanings})}}]}
+    draft=generate_review_draft(data,approved_columns=approved,call=scripted)
+    assert len(draft["tables"])==101
+    assert draft["proposed_table_count"]==len(visible)==100
+    assert received==set(visible)
+    assert draft["schema_digest"]==expected["schema_digest"]
+    assert draft["scope_digest"]==expected["scope_digest"]
+    assert draft["state"]=="unconfirmed"
+    assert draft["tables"]["password_reset_tokens"]["state"]=="excluded_from_provider"

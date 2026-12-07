@@ -191,12 +191,18 @@ def _related_existence(root,scopes,item,catalog):
     if anchor in {j.this.alias_or_name.lower() for j in joins}:
         return False
     pairs=key_pairs(catalog,item.root_table,item.related_table)
+    def exact_relationship(conditions,a):
+        # A restricted child population cannot prove plain existence or
+        # absence of *all* related records. Independent review can repair
+        # a mis-extracted advisory obligation, but proof never guesses.
+        return any(group and len(conditions)==len(group) and
+                   all(_equal_keys(conditions,anchor,x,a,y) for x,y in group) for group in pairs)
     if not item.negated:
         for join in joins:
             a=join.this.alias_or_name.lower()
             if outer.get(a)!=item.related_table or _side(join) not in ("","INNER") or str(join.args.get("kind") or "").upper() not in ("","INNER"):
                 continue
-            if any(group and all(_equal_keys(_on(join),anchor,x,a,y) for x,y in group) for group in pairs):
+            if exact_relationship(_on(join),a):
                 return True
     for pred in _where(root):
         negated=isinstance(pred,exp.Not)
@@ -217,7 +223,7 @@ def _related_existence(root,scopes,item,catalog):
         a,t=next(iter(local.items()))
         if t!=item.related_table:
             continue
-        if any(group and all(_equal_keys(_where(inner),anchor,x,a,y) for x,y in group) for group in pairs):
+        if exact_relationship(_where(inner),a):
             return True
     return False
 

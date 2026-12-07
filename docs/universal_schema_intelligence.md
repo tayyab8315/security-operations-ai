@@ -356,3 +356,11 @@ non-null key rather than COUNT(*) where no fanout or outer-null extension
 is possible. Cardinality uses complete declared unique keys, not a column
 KEY flag. Replacement contracts are checked against the authorized catalog
 as well as the candidate SQL; no permission or business definition changes.
+
+
+The offline suite now exercises proposal generation across the complete
+bundled catalog with a scripted provider, checking exact allowed schema
+coverage and scope binding. Synthetic fixture descriptions are never
+published, shipped as business metadata, or interpreted as live AI accuracy.
+Plain direct existence proofs reject extra child restrictions: absence of
+a filtered subset does not imply absence of all related records.
