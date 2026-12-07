@@ -168,3 +168,12 @@ and rolls back only to the current schema/scope. Publication replaces the
 descriptive snapshot with the selected tables. The operator still generates
 proposals and approves schema/grants separately; this UI cannot alter either.
 SEMANTIC_TABLE_REGISTRY_ENABLED=true separately enables admin runtime hints.
+
+
+Run an offline structural coverage report for the reviewed benchmark:
+```bash
+PYTHONPATH=backend python -m app.evaluation.coverage
+```
+It reports missing catalog tables, physical table frequency and invalid
+reference case IDs, not answer accuracy. Expanded reviewed all-table cases,
+independent result fixtures, and end-to-end model execution remain required.
