@@ -3,7 +3,6 @@ The SQL candidate still needs independent original-intent review and all
 deterministic checks. Ambiguity or malformed planning falls back to the
 separate full requirements and selection workflow.
 """
-import json
 from pydantic import BaseModel, ConfigDict
 from app.text_to_sql.requirements import Requirements, SYSTEM as REQUIREMENTS_SYSTEM, check_registered_requirements
 from app.text_to_sql.schema_selection import Selection, selection_messages, resolve_selection
@@ -29,7 +28,8 @@ def joint_messages(question, metadata, definitions, *, symbolic_enabled, **conte
 def check_joint(plan,catalog,metadata):
     req,selection=plan.requirements,plan.selection
     check_registered_requirements(req,authorized_catalog=metadata)
-    if selection.needs_clarification or req.simple_metric is not None or selection.simple_metric is not None:
+    if (selection.needs_clarification or req.simple_metric is not None or selection.simple_metric is not None
+            or req.guard_counts or req.guard_population is not None):
         raise ValueError("Ambiguous or registered metric needs separate planning")
     if not (req.outputs or req.entity_counts or req.entity_population or req.entity_existence or req.physical_aggregates
             or req.physical_predicates or req.physical_grouping or req.physical_existence or req.instructions):

@@ -50,7 +50,9 @@ def test_real_symbolic_engine_with_scripted_model():
             else:
                 raise AssertionError("Unexpected model task "+task)
             return {"choices":[{"message":{"content":json.dumps(value)}}]}
-    out=TextToSQLEngine(gateway=Scripted()).ask("How many running machines are there?",role=Role.admin)
+    from app.core.config import get_settings
+    settings=get_settings().model_copy(update={"sql_joint_planning_enabled":False})
+    out=TextToSQLEngine(gateway=Scripted(),settings=settings).ask("How many running machines are there?",role=Role.admin)
     assert out.status=="ok",out.error
     assert out.rows==[{"running_machine_count":2}]
     assert out.verification["generation_strategy"]=="symbolic"

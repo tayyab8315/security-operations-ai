@@ -111,3 +111,65 @@ def test_document_insufficient_evidence_stops_before_review():
     assert calls==["response"]
     assert result["verification"]["reflection_status"]=="insufficient_evidence"
     assert not result["citations"]
+
+
+def test_compact_metric_engine_uses_only_one_planning_call(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from app.text_to_sql import engine
+    from app.database.models import Role
+    from app.core.config import get_settings
+    calls=[]
+    class Gateway:
+        def chat(self,*,task,messages,**kwargs):
+            calls.append(task)
+            assert task=="planning"
+            assert "registered_metrics" in messages[-1]["content"]
+            assert "authorized_catalog" not in messages[-1]["content"]
+            return {"choices":[{"message":{"content":json.dumps({"metric":"active_employee_count"})}}]}
+    def execute(sql):
+        assert "status = 1" in sql
+        return SimpleNamespace(rows=[{"active_employee_count":6}],columns=["active_employee_count"],truncated=False,row_count=1)
+    monkeypatch.setattr(engine,"execute_sql",execute)
+    settings=get_settings().model_copy(update={"adaptive_execution_enabled":True,"sql_symbolic_enabled":True,
+        "sql_schema_drift_check":False,"sql_semantic_requirements_enabled":True})
+    out=engine.TextToSQLEngine(settings=settings,gateway=Gateway()).ask("How many employees are still employed?",
+        role=Role.admin,data_intent={"simple_metric":"active_employee_count"})
+    assert out.status=="ok",out.error
+    assert out.verification["semantic_review"]=="confirmed_compiler"
+    assert out.verification["schema_selection_recovery"]=="compact_metric"
+    assert calls==["planning"]
+    assert out.rows==[{"active_employee_count":6}]
+
+
+def test_joint_engine_keeps_independent_sql_review(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from app.text_to_sql import engine
+    from app.database.models import Role
+    from app.core.config import get_settings
+    calls=[]
+    class Gateway:
+        def chat(self,*,task,messages,**kwargs):
+            calls.append(task)
+            if task=="planning":
+                assert "SAME response" in messages[0]["content"]
+                value={"requirements":{"outputs":["role_code"],"simple_metric":None,
+                    "percentage_outputs":[],"instructions":["List role codes"]},
+                    "selection":{"tables":["roles"],"explicit_projection_count":1}}
+            elif task=="sql":
+                value={"plan":{"intent":"list","tables":["roles"],"expected_columns":["role_code"]},
+                    "sql":"SELECT role_code FROM roles"}
+            else:
+                assert task=="verification"
+                value={"accepted":True,"reason":"Matches original request"}
+            return {"choices":[{"message":{"content":json.dumps(value)}}]}
+    monkeypatch.setattr(engine,"execute_sql",lambda sql:SimpleNamespace(
+        rows=[{"role_code":"guard"}],columns=["role_code"],truncated=False,row_count=1))
+    settings=get_settings().model_copy(update={"adaptive_execution_enabled":True,"sql_joint_planning_enabled":True,
+        "sql_symbolic_enabled":False,"sql_schema_drift_check":False,"sql_semantic_requirements_enabled":True})
+    out=engine.TextToSQLEngine(settings=settings,gateway=Gateway()).ask("List role codes",role=Role.admin)
+    assert out.status=="ok",out.error
+    assert out.verification["schema_selection_recovery"]=="joint_planning"
+    assert out.verification["semantic_review"]=="model_accepted"
+    assert calls==["planning","sql","verification"]
