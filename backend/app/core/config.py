@@ -138,6 +138,7 @@ class Settings(BaseSettings):
     schema_semantic_enabled: bool = True
     schema_min_semantic_score: float = 0.30
     rag_adaptive_enabled: bool = True
+    rag_evidence_recovery_enabled: bool = False  # opt-in pending live recall evaluation
 
     # --- Phase 4: document RAG + spreadsheet analysis ---
     document_storage_dir: str = "storage/documents"
