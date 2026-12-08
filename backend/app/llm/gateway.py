@@ -303,6 +303,10 @@ class OpenRouterGateway:
                      task, prompt.prompt_id, prompt.version, prompt.template_sha256)
         else:
             log.info("llm_prompt task=%s prompt_id=unregistered", task)
+        from app.llm.prompt_budget import check_prompt_budget
+        measured = check_prompt_budget(messages, tools, limit=self.settings.llm_input_budget_bytes)
+        log.info("llm_input_size task=%s message_bytes=%s tool_bytes=%s",
+                 task, measured.message_bytes, measured.tool_bytes)
         in_order = self._require_configured()
         last_failure: AppError | None = None
         for provider in in_order:
