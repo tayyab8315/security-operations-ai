@@ -175,3 +175,22 @@ class SemanticTableRevision(Base):
     source_digest: Mapped[str] = mapped_column(String(64), nullable=False)
     rollback_from: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
+class TenantRegistration(Base):
+    """Operator-provisioned registry entry; no connection credentials."""
+    __tablename__ = "tenant_registrations"
+    deployment_id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    company_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+
+class TenantMembership(Base):
+    """Explicit access grant; current application role remains authoritative."""
+    __tablename__ = "tenant_memberships"
+    deployment_id: Mapped[str] = mapped_column(
+        ForeignKey("tenant_registrations.deployment_id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users_app.id", ondelete="CASCADE"), primary_key=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
