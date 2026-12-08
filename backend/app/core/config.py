@@ -138,6 +138,8 @@ class Settings(BaseSettings):
     gemini_max_tokens: int = 2048
 
     company_profile_path: str = "company_profiles/security_company/profile.json"
+    company_deployment_id: str = Field(default="", pattern=r"^(?:[0-9a-f]{32})?$")
+    company_require_bound_tokens: bool = True
     company_pilot_enabled: bool = False  # separate, operator-prepared admin-only deployment
     company_onboarding_ui_enabled: bool = False  # explicit operator opt-in for private drafts
     schema_catalog_path: str = "docs/schema_catalog.json"
