@@ -92,6 +92,9 @@ class Settings(BaseSettings):
     openrouter_fallback_models: str = ""
     llm_model_cooldown_seconds: float = 60.0
     llm_shared_runtime_enabled: bool = False  # opt-in pending deployment evaluation
+    llm_http_attempt_limit: int = Field(default=8, ge=0, le=100)
+    llm_retry_max_wait_seconds: float = Field(default=8.0, ge=0, le=60)
+    llm_retry_after_cooldown_cap_seconds: float = Field(default=300.0, ge=0, le=3600)
     sql_approved_queries_enabled: bool = False  # legacy setting; production SQL is always generated
     sql_schema_drift_check: bool = False
     sql_schema_detailed_drift_check: bool = False  # optional types/indexes comparison
