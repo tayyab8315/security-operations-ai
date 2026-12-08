@@ -733,6 +733,8 @@ def _unrequested_root_population_filter(requirements, root, scopes, rules, popul
     General arbitrary filters and ambiguous multi-source lineage still need
     independent review; this is not a proof of SQL equivalence.
     """
+    if not populations:
+        return False
     from app.text_to_sql.grain import projection_origin
     from app.text_to_sql.physical_requirements import _matches_predicate
 
