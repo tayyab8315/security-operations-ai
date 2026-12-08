@@ -9,7 +9,8 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
+from app.llm.task_policy import TaskPolicy, validate_task_policies
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -93,6 +94,12 @@ class Settings(BaseSettings):
     llm_model_cooldown_seconds: float = 60.0
     llm_shared_runtime_enabled: bool = False  # opt-in pending deployment evaluation
     llm_http_attempt_limit: int = Field(default=8, ge=0, le=100)
+    llm_task_policies: dict[str, TaskPolicy] = Field(default_factory=dict)
+
+    @field_validator("llm_task_policies")
+    @classmethod
+    def check_llm_task_policies(cls, value):
+        return validate_task_policies(value)
     llm_retry_max_wait_seconds: float = Field(default=8.0, ge=0, le=60)
     llm_retry_after_cooldown_cap_seconds: float = Field(default=300.0, ge=0, le=3600)
     sql_approved_queries_enabled: bool = False  # legacy setting; production SQL is always generated
