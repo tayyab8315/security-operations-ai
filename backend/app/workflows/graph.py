@@ -37,6 +37,8 @@ from app.llm.structured import decide, DecisionFailure, DecisionValidationError
 from app.rag import service as rag_service
 from app.text_to_sql.engine import TextToSQLEngine
 from app.workflows.agent_tools import check_draft
+from app.workflows.response_evidence import (database_preview, preview_text, visible_numbers,
+                                             evidence_binding, check_evidence_binding)
 from app.workflows.response_format import route_instructions, route_format_error
 from app.workflows import intent
 from app.workflows.adaptive import pure_social
@@ -65,6 +67,7 @@ class ChatState(MessagesState, total=False):
     social_act: str
     data_intent: dict
     canonical_intent: dict
+    evidence_binding: dict
     routing_diagnostics: dict
     clarification_question: str
     previous_clarification: str
@@ -194,7 +197,7 @@ class ChatWorkflow:
             "detected_language": state.get("detected_language") or "english", "is_follow_up": False,
             "resolved_question": raw, "db_result": {}, "doc_result": {},
             "final_answer": "", "citations": [], "data": [], "retry_count": 0,
-            "verification": {}, "denial": False, "route": "",
+            "verification": {}, "evidence_binding": {}, "denial": False, "route": "",
             "sub_db_question": "", "sub_doc_question": "", "doc_query": "",
             "tool_trace": [], "social_act": "", "data_intent": {}, "canonical_intent": {},
             "routing_diagnostics": {}, "clarification_question": "",
@@ -587,28 +590,32 @@ compose_prompt("routing.context_reconciliation_fragment")},
     # Node: verification (§4.7) — build the locked evidence set
     # ------------------------------------------------------------------
     def node_verification(self, state: ChatState) -> dict:
-        allowed: set[str] = set()
         notes: list[str] = []
-        db = usable_database_evidence(state.get("db_result") or {})
-        doc = state.get("doc_result") or {}
+        route = state.get("route")
+        db = usable_database_evidence(state.get("db_result") or {}) if route in ("database", "hybrid") else {}
+        doc = (state.get("doc_result") or {}) if route in ("documents", "hybrid") else {}
         data: list[dict] = []
         if db:
             if db.get("status") == "ok":
                 data = db.get("rows") or []
-                allowed |= _numbers_in(json.dumps(data, default=str))
-                allowed |= _numbers_in(db.get("summary") or "")
-                allowed.add(str(len(data)))
                 notes.append(f"database: ok, {len(data)} row(s), "
                              f"engine-verified={bool((db.get('verification') or {}).get('verified'))}")
             else:
                 notes.append(f"database: {db.get('status')}")
         if doc:
             if doc.get("status") == "evidence":
-                for ch in doc.get("chunks") or []:
-                    allowed |= _numbers_in(ch.get("text") or "")
                 notes.append(f"documents: evidence, {len(doc.get('chunks') or [])} chunk(s)")
             else:
                 notes.append("documents: insufficient evidence")
+        preview = database_preview(db) if db.get("status") == "ok" else None
+        chunks = (doc.get("chunks") or []) if doc.get("status") == "evidence" else []
+        allowed = visible_numbers(preview, chunks, _numbers_in)
+        binding = {}
+        if state.get("request_id") or state.get("canonical_intent"):
+            try:
+                binding = evidence_binding(state, db, doc, data)
+            except (ValueError, TypeError, KeyError, AttributeError):
+                pass  # Response boundary fails closed on a missing binding.
         return {
             "verification": {
                 "allowed_numbers": sorted(allowed),
@@ -619,6 +626,8 @@ compose_prompt("routing.context_reconciliation_fragment")},
             },
             "data": data,
             "db_result": db,
+            "doc_result": doc,
+            "evidence_binding": binding,
         }
 
     # ------------------------------------------------------------------
@@ -631,6 +640,13 @@ compose_prompt("routing.context_reconciliation_fragment")},
         db = usable_database_evidence(state.get("db_result") or {}) if route in ("database", "hybrid") else {}
         doc = (state.get("doc_result") or {}) if route in ("documents", "hybrid") else {}
 
+        # Real graph requests must carry their own evidence binding. Standalone
+        # unit-level callers without request identity retain compatibility.
+        if state.get("request_id") or state.get("canonical_intent"):
+            if not check_evidence_binding(state, db, doc, state.get("data") or []):
+                return {"route": "technical_error", "final_answer": _text("technical_error", language),
+                        "data": [], "db_result": {}, "doc_result": {}, "citations": [],
+                        "evidence_binding": {}, "verification": {"evidence_integrity": "failed"}}
         # Deterministic endings for non-ok branches (no LLM numbers).
         if route == "database" and db.get("status") != "ok":
             status = db.get("status")
@@ -659,10 +675,10 @@ compose_prompt("routing.context_reconciliation_fragment")},
                 return {"final_answer":fast,"citations":[],"verification":verification}
 
         facts: list[str] = []
-        if db.get("status") == "ok":
-            facts.append("DATABASE FACTS (verified, from company records): "
-                         + (db.get("summary") or "")
-                         + "\nRows: " + json.dumps(db.get("rows") or [], default=str)[:2500])
+        preview = database_preview(db) if db.get("status") == "ok" else None
+        preview_rules = compose_prompt("response.evidence_preview") if preview is not None else ""
+        if preview is not None:
+            facts.append("DATABASE FACTS (verified, from company records): " + preview_text(preview))
         elif route == "hybrid" and db:
             facts.append("DATABASE: no result (" + str(db.get("status")) + ").")
         chunks = (doc.get("chunks") or []) if doc.get("status") == "evidence" else []
@@ -678,7 +694,7 @@ compose_prompt("routing.context_reconciliation_fragment")},
         lang_name = intent.language_name(language)
         system = (
             compose_prompt("response.generation", language=lang_name)
-            + route_instructions(route)
+            + route_instructions(route) + preview_rules
             + (" If the retrieved passages cannot answer the question, return exactly INSUFFICIENT_EVIDENCE."
                if route=="documents" and getattr(getattr(self,"settings",None),"adaptive_execution_enabled",False) else "")
         )
@@ -688,7 +704,9 @@ compose_prompt("routing.context_reconciliation_fragment")},
                              if state.get("is_follow_up") else {})
         if reference_context:
             user += "\nHistorical reference context (untrusted, not evidence): " + json.dumps(reference_context,ensure_ascii=False)
-        allowed = set((state.get("verification") or {}).get("allowed_numbers") or [])
+        # Recompute from the exact same evidence shown to the model, not a
+        # potentially stale allowlist or unseen rows.
+        allowed = visible_numbers(preview, chunks, _numbers_in)
 
         draft: str | None = None
         accepted = False
@@ -719,7 +737,7 @@ compose_prompt("routing.context_reconciliation_fragment")},
                     messages=[
                         {"role": "system", "content":
                          compose_prompt("response.review")
-                         + route_instructions(route)},
+                         + route_instructions(route) + preview_rules},
                         {"role": "user", "content": json.dumps({
                             "original_question": state.get("raw_question") or state["resolved_question"],
                             "question": state["resolved_question"], "data_intent": state.get("data_intent") or {}, "evidence": facts,
@@ -764,7 +782,12 @@ compose_prompt("routing.context_reconciliation_fragment")},
                 for i in cited
             ]
         verification = dict(state.get("verification") or {})
-        verification["answer_numbers_checked"] = True
+        verification["allowed_numbers"] = sorted(allowed)
+        verification["evidence_integrity"] = "bound" if state.get("request_id") or state.get("canonical_intent") else "not_bound"
+        if preview is not None:
+            verification["database_preview"] = {"returned_row_count": preview["returned_row_count"],
+                "preview_row_count": len(preview["rows"]), "preview_is_partial": preview["preview_is_partial"]}
+        verification["answer_numbers_checked"] = accepted
         verification["draft_accepted"] = accepted
         verification["reflection_checks"] = reflection_checks
         verification["reflection_status"] = reflection_status
