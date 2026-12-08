@@ -35,9 +35,9 @@ def test_progressive_scope_preserves_typed_tables_and_complete_bridge():
     cat = catalog_from_data({"tables": [
         {"name": "a", "columns": [{"name": "id"}], "primary_key": ["id"]},
         {"name": "b", "columns": [{"name": "id"}, {"name": "a_id"}], "primary_key": ["id"],
-         "foreign_keys": [{"column": "a_id", "referenced_table": "a", "referenced_column": "id"}]},
+         "foreign_keys": [{"columns": [{"column": "a_id", "referenced_table": "a", "referenced_column": "id"}]}]},
         {"name": "c", "columns": [{"name": "b_id"}],
-         "foreign_keys": [{"column": "b_id", "referenced_table": "b", "referenced_column": "id"}]},
+         "foreign_keys": [{"columns": [{"column": "b_id", "referenced_table": "b", "referenced_column": "id"}]}]},
         {"name": "d", "columns": [{"name": "id"}]},
     ]})
     metadata = {name: {"columns": cat.table(name).column_names(), "relationships": []}
