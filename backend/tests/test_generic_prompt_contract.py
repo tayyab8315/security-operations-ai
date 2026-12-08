@@ -32,7 +32,7 @@ def test_legacy_compatibility_does_not_leak_to_active_prompts():
 def test_registry_is_versioned_and_immutable():
     from dataclasses import FrozenInstanceError
     from hashlib import sha256
-    from app.llm.prompt_registry import PROMPTS, compose_prompt, get_prompt, prompt_manifest
+    from app.llm.prompt_registry import PROMPTS, FRAGMENTS, compose_prompt, get_prompt, prompt_manifest
 
     assert {"routing.intent", "database.requirements", "database.schema_selection"}.issubset(PROMPTS)
     assert len(PROMPTS) == 24
@@ -141,3 +141,18 @@ def test_conversation_language_templates_are_identifiable():
         content = builder("roman_urdu")
         assert "Roman Urdu" in content
         assert identify_prompt([{"role": "system", "content": content}], task="response").prompt_id == expected
+
+
+
+def test_prompt_fragments_are_versioned_and_not_standalone_attribution():
+    from app.llm.prompt_registry import FRAGMENTS, compose_prompt, identify_prompt, prompt_manifest
+    from app.workflows.response_format import route_instructions
+
+    assert len(FRAGMENTS) == 7
+    for prompt_id, spec in FRAGMENTS.items():
+        assert spec.version == 1
+        assert any(row["prompt_id"] == prompt_id for row in prompt_manifest())
+        assert identify_prompt([{"role": "system", "content": compose_prompt(prompt_id)}],
+                               task=spec.task) is None
+    assert route_instructions("database") == compose_prompt("response.format_database")
+    assert route_instructions("unknown") == compose_prompt("response.format_default")
