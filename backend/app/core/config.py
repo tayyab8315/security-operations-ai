@@ -91,6 +91,7 @@ class Settings(BaseSettings):
     gemini_fallback_models: str = "gemini-3.5-flash-lite,gemini-3.5-flash,gemini-flash-lite-latest"
     openrouter_fallback_models: str = ""
     llm_model_cooldown_seconds: float = 60.0
+    llm_shared_runtime_enabled: bool = False  # opt-in pending deployment evaluation
     sql_approved_queries_enabled: bool = False  # legacy setting; production SQL is always generated
     sql_schema_drift_check: bool = False
     sql_schema_detailed_drift_check: bool = False  # optional types/indexes comparison
