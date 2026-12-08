@@ -398,3 +398,66 @@ def test_retry_after_parser_and_delay_bounds():
         assert retry_after_seconds({"Retry-After": invalid}) is None
     assert retry_delay(0, 3, max_wait=5) == 3
     assert retry_delay(0, 10, max_wait=5) is None
+
+
+def test_task_policy_blocks_unapproved_provider_and_model_fallback(fake_http):
+    fake_http.script = [FakeResponse(503), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(
+        gemini_model="approved", gemini_fallback_models="unapproved",
+        llm_task_policies={"sql": {"providers": ["gemini"], "gemini_models": ["approved"]}}))
+    with pytest.raises(AppError):
+        gateway.chat(task="sql", messages=[])
+    assert len(fake_http.calls) == 1
+    assert fake_http.calls[0]["json"]["model"] == "approved"
+    # Independent task still inherits the deployment routing configuration.
+    assert gateway.chat(task="response", messages=[])["provider"] == "openrouter"
+
+
+def test_task_policy_order_and_configured_model_intersection(fake_http):
+    fake_http.script = [FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(gemini_model="primary",
+        gemini_fallback_models="approved-fallback",
+        llm_task_policies={"planning": {"providers": ["gemini", "openrouter"],
+                                      "gemini_models": ["approved-fallback", "not-configured"]}}))
+    result = gateway.chat(task="planning", messages=[])
+    assert result["provider"] == "gemini"
+    assert fake_http.calls[0]["json"]["model"] == "approved-fallback"
+    assert gateway.config_check().models["planning"] == "approved-fallback"
+
+
+def test_task_policy_no_eligible_route_fails_closed(fake_http):
+    gateway = OpenRouterGateway(_settings(gemini_api_key="",
+        llm_task_policies={"sql": {"providers": ["gemini"]}}))
+    assert not gateway.config_check().configured
+    assert gateway.config_check().task_configured["sql"] is False
+    with pytest.raises(NotConfiguredError):
+        gateway.chat(task="sql", messages=[])
+    assert fake_http.calls == []
+
+
+def test_task_budgets_only_tighten_global_limits(fake_http):
+    from app.llm.task_policy import resolve_task_policy
+    from app.llm.prompt_budget import PromptBudgetExceeded
+    settings = _settings(llm_http_attempt_limit=3, llm_input_budget_bytes=500,
+        llm_task_policies={"sql": {"http_attempt_limit": 10, "input_budget_bytes": 100},
+                           "rag": {"http_attempt_limit": 1, "input_budget_bytes": 1000}})
+    assert resolve_task_policy(settings, "sql").http_attempt_limit == 3
+    assert resolve_task_policy(settings, "rag").input_budget_bytes == 500
+    with pytest.raises(PromptBudgetExceeded):
+        OpenRouterGateway(settings).chat(task="sql", messages=[{"role":"user","content":"x"*200}])
+    assert fake_http.calls == []
+    fake_http.script = [FakeResponse(503), FakeResponse(200, OK_BODY)]
+    with pytest.raises(AppError):
+        OpenRouterGateway(settings).chat(task="rag", messages=[])
+    assert len(fake_http.calls) == 1
+
+
+@pytest.mark.parametrize("policies", [
+    {"unknown": {}}, {"sql": {"providers": []}}, {"sql": {"providers": ["invalid"]}},
+    {"sql": {"gemini_models": ["a", "a"]}}, {"sql": {"http_attempt_limit": 0}},
+    {"sql": {"http_attempt_limit": "2"}}, {"sql": {"unknown": True}},
+])
+def test_invalid_task_policy_configuration_rejected(policies):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        _settings(llm_task_policies=policies)
