@@ -7,6 +7,8 @@ indistinguishable from a nonexistent one (404).
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
+import json
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -29,10 +31,18 @@ class ChatRequest(BaseModel):
     conversation_id: int | None = None
 
 
+def conversation_principal(user):
+    from app.company.tenant import resolve_tenant
+    tenant = user.tenant or resolve_tenant()
+    return hashlib.sha256(json.dumps([tenant.company_id, tenant.deployment_id,
+        tenant.profile_version, user.id, user.role.value, user.business_user_id],
+        separators=(",", ":")).encode()).hexdigest()
+
+
 def _own_conversation(db: Session, user: CurrentUser, conversation_id: int) -> Conversation:
     conv = (
         db.query(Conversation)
-        .filter(Conversation.id == conversation_id, Conversation.user_id == user.id, record_scope(Conversation))
+        .filter(Conversation.id == conversation_id, Conversation.user_id == user.id, record_scope(Conversation), Conversation.principal_digest == conversation_principal(user))
         .one_or_none()
     )
     if conv is None:
@@ -51,7 +61,7 @@ def chat(
     if payload.conversation_id is not None:
         conv = _own_conversation(db, user, payload.conversation_id)
     else:
-        conv = Conversation(user_id=user.id, title=payload.message.strip()[:80], deployment_id=deployment_id())
+        conv = Conversation(user_id=user.id, title=payload.message.strip()[:80], deployment_id=deployment_id(), principal_digest=conversation_principal(user))
         db.add(conv)
         db.commit()
         db.refresh(conv)
