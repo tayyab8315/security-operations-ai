@@ -72,14 +72,14 @@ def query(
     verified = outcome.status == "ok" and outcome.verification.get("verified") is True
     admin = user.role == Role.admin
     return QueryResponse(
-        status=outcome.status,
+        status="error" if outcome.status == "ok" and not verified else outcome.status,
         question=outcome.question,
         answer_data=outcome.rows if verified else [],
         columns=outcome.columns if verified else [],
         sql=outcome.sql if admin and verified else None,
         plan=outcome.plan if admin and verified else None,
         verification=outcome.verification if admin else {"verified": verified},
-        summary=outcome.summary if verified or admin else "No verified result available.",
+        summary=outcome.summary if verified else "No verified result available.",
         model=outcome.model,
         usage=outcome.usage,
         error=outcome.error if admin else None,
