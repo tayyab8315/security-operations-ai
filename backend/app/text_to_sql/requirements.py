@@ -74,6 +74,7 @@ class GenericRequirements(BaseModel):
     simple_metric: MetricId | None
     entity_counts: list[EntityCount] = Field(default_factory=list, max_length=24)
     entity_population: str | None = Field(default=None, max_length=64)
+    preserve_root_rows: StrictBool = False
     entity_existence: list[EntityExistence] = Field(default_factory=list, max_length=24)
     physical_aggregates: list[PhysicalAggregate] = Field(default_factory=list, max_length=24)
     physical_grouping: PhysicalGrouping | None = None
@@ -97,6 +98,8 @@ class GenericRequirements(BaseModel):
         indices = self.unique_output_indices + self.percentage_outputs + [x.output_index for x in [*self.entity_counts, *self.physical_aggregates] if x.output_index is not None]
         if any(i < 0 or i > 99 or (self.outputs is not None and i >= len(self.outputs)) for i in indices):
             raise ValueError("Output obligation index outside projection")
+        if self.preserve_root_rows and (self.entity_population is None or self.simple_metric is not None):
+            raise ValueError("Root row preservation requires an explicit nonmetric entity population")
         if self.simple_metric is not None and self.outputs is not None and len(self.outputs) != 1:
             raise ValueError("Simple metric is a single scalar")
         return self
@@ -819,6 +822,10 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
             return ["semantic_shape_unproved"]
         projections = tree.expressions
         errors = physical_errors(requirements, root, scopes, catalog)
+        if requirements.preserve_root_rows:
+            from app.text_to_sql.population_preservation import preserves_root_on_joins
+            if not preserves_root_on_joins(root, rules[requirements.entity_population]):
+                errors.append("root_row_preservation_unproved")
         if (_unrequested_scalar_population_filter(requirements,root,scopes,rules,obligations,populations)
                 or _unrequested_root_population_filter(requirements,root,scopes,rules,populations)):
             errors.append("unrequested_population_restriction")
@@ -879,6 +886,8 @@ def validate_reviewed_repair(review, previous, sql, catalog, *, locked_metric=No
     if revised.simple_metric!=locked_metric:
         raise DecisionValidationError("locked_metric_changed")
     if previous is not None:
+        if previous.preserve_root_rows and (not revised.preserve_root_rows or previous.entity_population != revised.entity_population):
+            raise DecisionValidationError("root_row_preservation_removed")
         if previous.unique_output_indices and previous.unique_output_indices != revised.unique_output_indices:
             raise DecisionValidationError("output_grain_changed")
         if previous.outputs is not None and revised.outputs is None:
