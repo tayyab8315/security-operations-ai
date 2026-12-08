@@ -500,6 +500,10 @@ PROMPTS = MappingProxyType({
 
 
 FRAGMENTS = MappingProxyType({
+    "response.evidence_preview": PromptSpec("response.evidence_preview", 1, "response",
+        " The database evidence contains a returned_row_count and complete preview rows. "
+        "A partial preview is not the full result. Do not calculate totals, distributions, extrema, or claims about omitted rows from a partial preview. "
+        "The returned row count is not necessarily a business entity count. Use only visible values, preserve NULL and signed values, and state limitations when needed. The interface renders the full verified returned rows.", "fragment"),
     "database.progressive_selection": PromptSpec("database.progressive_selection", 1, "planning",
         " The authorized_catalog contains a ranked subset of detailed tables, not the complete database. "
         "The full_authorized_table_names inventory is for awareness only. Select only tables with supplied details. "
