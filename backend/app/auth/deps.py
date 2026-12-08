@@ -9,6 +9,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.security import decode_access_token
 from app.company.registry import get_company_profile
+from app.company.tenant import TenantContext, resolve_tenant
 from app.core.errors import AuthError, PermissionDeniedError
 from app.database.models import Role, UserApp
 from app.database.session import get_db
@@ -22,6 +23,7 @@ class CurrentUser:
     email: str
     role: Role
     business_user_id: int | None = None
+    tenant: TenantContext | None = None
 
 
 def get_current_user(
@@ -39,7 +41,7 @@ def get_current_user(
         raise PermissionDeniedError("Company pilot is restricted to administrators")
     return CurrentUser(
         id=user.id, email=user.email, role=user.role,
-        business_user_id=user.business_user_id,
+        business_user_id=user.business_user_id, tenant=resolve_tenant(),
     )
 
 
