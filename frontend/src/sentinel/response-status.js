@@ -12,9 +12,11 @@ export function responseStatus(raw, historical=false) {
   if(!db&&!doc) return 'ok';
   const dbOk=db&&v.db_status==='ok';
   const docOk=doc&&v.doc_status==='evidence'&&v.draft_accepted===true;
+  if(v.doc_status==='error'&&!dbOk) return 'error';
+  if(!db&&v.evidence_sufficiency==='insufficient') return 'knowledge_not_found';
   if(v.evidence_integrity!=='bound') return 'unavailable';
   if(db&&doc&&dbOk!==docOk) return 'partial';
-  if(dbOk&&(!doc||docOk)) return 'verified';
+  if(dbOk&&(!doc||docOk)) return v.draft_accepted===true?'verified':'partial';
   if(docOk&&!db) return 'verified';
   return db?'unavailable':'knowledge_not_found';
 }
