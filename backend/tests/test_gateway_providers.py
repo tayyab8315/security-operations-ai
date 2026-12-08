@@ -306,3 +306,50 @@ def test_input_budget_preserves_complete_messages_on_success(fake_http):
     gateway = OpenRouterGateway(_settings(llm_input_budget_bytes=measure_prompt(messages).total_bytes))
     gateway.chat(task="planning", messages=messages)
     assert fake_http.calls[0]["json"]["messages"] == messages
+
+
+def test_shared_runtime_reuses_client_and_scopes_cooldown(monkeypatch):
+    from app.llm import runtime as runtime_module
+    instances, calls = [], []
+    class Client:
+        def __init__(self, **kwargs):
+            instances.append(self)
+            self.closed = False
+        def post(self, url, *, json, headers, timeout):
+            calls.append((self, json["model"], headers["Authorization"], timeout))
+            return FakeResponse(503 if json["model"] == "model-a" and headers["Authorization"] == "Bearer gm-test-key" else 200, OK_BODY)
+        def close(self):
+            self.closed = True
+    monkeypatch.setattr(httpx, "Client", Client)
+    shared = runtime_module.GatewayRuntime()
+    monkeypatch.setattr(runtime_module, "runtime", shared)
+    settings = _settings(llm_shared_runtime_enabled=True, llm_primary_provider="gemini",
+                         gemini_model="model-a", gemini_fallback_models="model-b")
+    try:
+        assert OpenRouterGateway(settings).chat(task="sql", messages=[])["model"] == "model-b"
+        assert OpenRouterGateway(settings).chat(task="sql", messages=[])["model"] == "model-b"
+        assert len(instances) == 1
+        assert [c[1] for c in calls] == ["model-a", "model-b", "model-b"]
+        other = settings.model_copy(update={"gemini_api_key": "other-key"})
+        assert OpenRouterGateway(other).chat(task="sql", messages=[])["model"] == "model-a"
+        assert len(instances) == 2
+        assert calls[-1][0] is not calls[0][0]
+        assert all(c[3] > 0 for c in calls)
+    finally:
+        shared.close()
+    assert all(c.closed for c in instances)
+
+
+def test_shared_runtime_cooldown_expiry_and_disabled_duration(monkeypatch):
+    from app.llm import runtime as runtime_module
+    clock = [100.0]
+    monkeypatch.setattr(runtime_module.time, "monotonic", lambda: clock[0])
+    shared = runtime_module.GatewayRuntime()
+    key = (*shared.scope("gemini", "https://example.test", "fixture"), "model")
+    shared.failed(key, 10)
+    assert shared.cooling(key)
+    clock[0] += 11
+    assert not shared.cooling(key)
+    shared.failed(key, 0)
+    assert not shared.cooling(key)
+    assert "fixture" not in repr(key)
