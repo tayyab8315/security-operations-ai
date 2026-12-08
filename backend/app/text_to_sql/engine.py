@@ -219,6 +219,11 @@ class TextToSQLEngine:
         checks: list[str] = []
         verified = True
         tree = sqlglot.parse_one(sql, read="mysql")
+        from app.text_to_sql.result_integrity import result_integrity_errors
+        integrity_errors = result_integrity_errors(result, tree)
+        if integrity_errors:
+            return {"verified": False, "checks": integrity_errors, "row_count": 0,
+                    "result_integrity": "failed", "result_integrity_codes": integrity_errors}
         grouped = isinstance(tree, exp.Select) and tree.args.get("group") is not None
         if plan.intent in ("count", "aggregate"):
             if not grouped and len(result.rows) != 1:
@@ -241,7 +246,8 @@ class TextToSQLEngine:
         if result.truncated:
             verified = False
             checks.append("result was truncated at the row cap; answer may be incomplete")
-        return {"verified": verified, "checks": checks, "row_count": result.row_count}
+        return {"verified": verified, "checks": checks, "row_count": result.row_count,
+                "result_integrity": "passed", "result_integrity_codes": []}
 
     @staticmethod
     def _summarize(plan: QueryPlan, result) -> str:
@@ -908,7 +914,8 @@ class TextToSQLEngine:
             failure_stage = "result_verification"
             verification = self._verify(plan, sql, result)
             from app.text_to_sql.grain import result_grain_errors
-            grain_errors = result_grain_errors(result, requirements.unique_output_indices if requirements else [])
+            grain_errors = (result_grain_errors(result, requirements.unique_output_indices if requirements else [])
+                            if verification.get("result_integrity") != "failed" else [])
             if grain_errors:
                 verification["verified"] = False
                 verification["checks"].extend(grain_errors)
@@ -947,7 +954,7 @@ class TextToSQLEngine:
                 verification["semantic_contract"]=semantic_contract
             if not verification["verified"]:
                 if not failure_codes:
-                    failure_codes = ["result_shape_verification_failed"]
+                    failure_codes = verification.get("result_integrity_codes") or ["result_shape_verification_failed"]
                 correction = _sanitize_error("; ".join(verification["checks"]))
                 outcome.verification = verification
                 continue
