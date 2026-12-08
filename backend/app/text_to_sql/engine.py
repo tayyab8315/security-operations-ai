@@ -44,7 +44,7 @@ from app.text_to_sql.schema_selection import (
 from app.text_to_sql.plan import PlanAndSQL, QueryPlan
 from app.text_to_sql.symbolic import compile_contract, compile_confirmed_metric
 from app.text_to_sql.requirements import (
-    Requirements, requirement_messages, semantic_requirement_errors, check_registered_requirements, projection_count as required_projection_count, validate_reviewed_repair,
+    GenericRequirements, Requirements, generic_payload, requirement_messages, semantic_requirement_errors, check_registered_requirements, projection_count as required_projection_count, validate_reviewed_repair,
 )
 from app.text_to_sql.validator import validate_sql
 from app.text_to_sql.retry_policy import review_candidate, review_fingerprint, should_reselect, required_physical_tables
@@ -392,7 +392,7 @@ class TextToSQLEngine:
                 joint=decide(call=lambda prompt:self._call_llm(prompt,task="planning"),
                     messages=joint_messages(question,metadata,all_definitions,symbolic_enabled=symbolic_enabled,**context),
                     model=JointPlan,stage="joint_planning",check=lambda value:check_joint(value,self.catalog,metadata)).value
-                requirements=joint.requirements
+                requirements=Requirements.model_validate(joint.requirements.model_dump())
                 requirement_status="joint_planned"
             except DecisionFailure as exc:
                 if exc.category=="provider_error":
@@ -406,8 +406,8 @@ class TextToSQLEngine:
                     messages=requirement_messages(question, original_question=original_question,
                         previous_questions=previous_questions or [], previous_clarification=previous_clarification,
                         definitions=all_definitions, conversation_context=conversation_context, authorized_catalog=metadata),
-                    model=Requirements, stage="semantic_requirements", check=lambda value: check_registered_requirements(value, authorized_catalog=metadata))
-                requirements = extracted.value
+                    model=GenericRequirements, stage="semantic_requirements", check=lambda value: check_registered_requirements(Requirements.model_validate(value.model_dump()), authorized_catalog=metadata))
+                requirements = Requirements.model_validate(extracted.value.model_dump())
                 requirement_status = "repaired" if extracted.repaired else "extracted"
             except DecisionFailure as exc:
                 if exc.category == "provider_error":
@@ -423,7 +423,7 @@ class TextToSQLEngine:
                 requirement_status = "invalid_output_review_pending"
                 extraction_codes = list(exc.codes)
         self._stage("requirements", stage_started)
-        requirement_payload = requirements.model_dump() if requirements is not None else None
+        requirement_payload = generic_payload(requirements)
         stage_started = perf_counter()
 
         def select_schema(messages):
@@ -779,7 +779,7 @@ class TextToSQLEngine:
                     "retain the exact intent in instructions instead of inventing an unsupported typed obligation. "
                     "Never remove an independently proven obligation. "
                     "The replacement will be checked again; if unprovable, the query will not execute. "
-                    "Replacement JSON schema: " + json.dumps(Requirements.model_json_schema(),ensure_ascii=False)
+                    "Replacement JSON schema: " + json.dumps(GenericRequirements.model_json_schema(),ensure_ascii=False)
                 )
             compiler_confirmed = (compact_metric is not None and locked_metric==compact_metric
                 and strategy=="symbolic" and symbolic_candidate is not None
@@ -902,8 +902,15 @@ class TextToSQLEngine:
                             failure_codes = list(dict.fromkeys(failure_codes + ["requirement_conflict_unresolved"]))
                             correction = "Requirement conflict unresolved. Produce a different SQL formulation that proves the original contract; do not weaken obligations."
                             continue
+                    # New model-facing contracts cannot reintroduce deprecated
+                    # industry-specific compatibility fields through repair.
+                    try:
+                        requirement_payload = generic_payload(revised)
+                    except ValueError:
+                        failure_codes = ["legacy_contract_not_allowed"]
+                        correction = "Return only generic approved entity and physical obligations."
+                        continue
                     requirements = revised
-                    requirement_payload = revised.model_dump()
                     projection_count = required_projection_count(revised)
                     requirement_status = "review_reconciled"
                     if diagnostic is not None:

@@ -67,7 +67,7 @@ class EntityExistence(BaseModel):
     negated: StrictBool
 
 
-class Requirements(BaseModel):
+class GenericRequirements(BaseModel):
     model_config = ConfigDict(extra="forbid")
     # Null means the question did not explicitly enumerate all output fields.
     outputs: list[str] | None = Field(max_length=100)
@@ -80,9 +80,6 @@ class Requirements(BaseModel):
     physical_predicates: list[PhysicalPredicate] = Field(default_factory=list, max_length=24)
     physical_existence: list[PhysicalExistence] = Field(default_factory=list, max_length=12)
     unique_output_indices: list[int] = Field(default_factory=list, max_length=20)
-    # Compatibility input, normalized to the same generic checks.
-    guard_counts: list[GuardCount] = Field(default_factory=list, max_length=24)
-    guard_population: Literal["any", "employed", "former"] | None = None
     percentage_outputs: list[int] = Field(max_length=24)
     instructions: list[str] = Field(max_length=40)
 
@@ -97,12 +94,38 @@ class Requirements(BaseModel):
             raise ValueError("Explicit output list cannot be empty")
         if len(set(self.unique_output_indices)) != len(self.unique_output_indices):
             raise ValueError("Duplicate output grain indices")
-        indices = self.unique_output_indices + self.percentage_outputs + [x.output_index for x in [*self.guard_counts, *self.entity_counts, *self.physical_aggregates] if x.output_index is not None]
+        indices = self.unique_output_indices + self.percentage_outputs + [x.output_index for x in [*self.entity_counts, *self.physical_aggregates] if x.output_index is not None]
         if any(i < 0 or i > 99 or (self.outputs is not None and i >= len(self.outputs)) for i in indices):
             raise ValueError("Output obligation index outside projection")
         if self.simple_metric is not None and self.outputs is not None and len(self.outputs) != 1:
             raise ValueError("Simple metric is a single scalar")
         return self
+
+
+
+class Requirements(GenericRequirements):
+    """Internal compatibility model for historical contracts and tests.
+
+    New LLM calls use GenericRequirements, never this legacy wire schema.
+    """
+    guard_counts: list[GuardCount] = Field(default_factory=list, max_length=24)
+    guard_population: Literal["any", "employed", "former"] | None = None
+
+    @model_validator(mode="after")
+    def check_legacy_indices(self):
+        if self.outputs is not None and any(x.output_index is not None and x.output_index >= len(self.outputs)
+                                            for x in self.guard_counts):
+            raise ValueError("Output obligation index outside projection")
+        return self
+
+
+def generic_payload(value):
+    """Serialize active generic obligations without exposing compatibility fields."""
+    if value is None:
+        return None
+    if value.guard_counts or value.guard_population is not None:
+        raise ValueError("Legacy obligations cannot enter the generic prompt boundary")
+    return value.model_dump(exclude={"guard_counts","guard_population"})
 
 
 SYSTEM = (
@@ -122,20 +145,20 @@ SYSTEM = (
     "entity_counts: each count of an approved business entity, including counts in formulas or row filters. "
     "Choose the entity_id from approved_entities whose definition matches the original request; never invent an ID. "
     "Inherit explicit population restrictions into its counts: when counting a subgroup inside a filtered population, choose the eligible intersection if registered. "
-    "An unrestricted entity forbids an employment restriction only when the request is genuinely unrestricted; do not select it for a restricted population. "
+    "An unrestricted entity forbids a restriction on its declared unrestricted columns only when the request is genuinely unrestricted; do not select it for a restricted population. "
     "Use component=numerator or denominator for counts in a percentage or ratio; use whole for ordinary counts. "
     "Distinct dates or other attribute values are not counts of the owning entity: leave them in instructions. "
     "Counting events or assignments belonging to an entity is not counting that entity. "
     "For a grouped report, entity_population describes the group members; entity_counts describes the measured records, not the grouping dimension. "
-    "For example, a count of orders per customer measures orders, not customers. "
+    "The grouped entity and the measured entity can differ; preserve their separate roles. "
     "Use the registered entity with the correct inherited eligibility; check its filters and unrestricted_columns. "
-    "A list of entities is NOT a count. A count of sites or shifts associated with a person is NOT a person count. "
+    "A list of entities is NOT a count. Counting related records is not counting their owner. "
     "Do not add a row_filter count for simple eligibility predicates, EXISTS, or NOT EXISTS. "
     "A row_filter count is only for an actual numeric comparison involving a count of that entity. "
     "For each output use its zero-based output_index; for WHERE/HAVING use row_filter and null output_index. "
     "Use distinct=true for distinct entities or when joins multiply entity rows. "
     "entity_population: entity ID only if the requested root rows or scalar aggregate are over that entity; "
-    "null for unrelated root entities or mixed populations. A grouped result per role, site or customer has that root, "
+    "null for unrelated root entities or mixed populations. A grouped result has the grouping population as its root, "
     "not the entity being counted or searched in a subquery. Use null unless the approved entity describes the outer population exactly. "
     "entity_existence: use for explicit presence/absence of an approved eligible entity related to the returned rows, "
     "with negated=true for absence. Not for an event related to a root entity unless the event itself is registered. "
@@ -151,8 +174,7 @@ SYSTEM = (
     "For absence of a related record, use the record entity, not a positively related owner entity, when the record is registered. "
     "When the same table is used in multiple roles, describe the returned/grouped population rather than the joined measurement. "
     "For a percentage, do not confuse its numerator population with its output population. "
-    "A deployed entity describes positive deployment only, not the absence of deployment. "
-    "Use entity_counts and entity_population, not the legacy guard fields (set those to [] and null). "
+    "An entity defined by a positive relationship is not equivalent to the absence of that relationship. "
     "percentage_outputs: zero-based indices of requested percentages (0..100, not 0..1), not raw proportions or rates. "
     "For implicit projections use their natural requested order; do not invent indices for unrequested fields. "
     "simple_metric: only an unrestricted scalar count exactly matching a confirmed metric. "

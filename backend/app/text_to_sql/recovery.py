@@ -4,7 +4,7 @@ import json
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from app.llm.structured import decide
-from app.text_to_sql.requirements import Requirements, validate_reviewed_repair
+from app.text_to_sql.requirements import GenericRequirements, generic_payload, validate_reviewed_repair
 
 
 class Reconciliation(BaseModel):
@@ -12,7 +12,7 @@ class Reconciliation(BaseModel):
     accepted: StrictBool
     requirements_conflict: StrictBool
     correction_reason: str = Field(min_length=1, max_length=1000)
-    revised_requirements: Requirements
+    revised_requirements: GenericRequirements
 
 
 def reconcile_requirements(*, call, question, context, sql, schema, definitions,
@@ -42,7 +42,7 @@ def reconcile_requirements(*, call, question, context, sql, schema, definitions,
             {"role": "user", "content": json.dumps({
                 "question": question, "context": context, "sql": sql, "schema": schema,
                 "definitions": definitions, "approved_entities": rule_payload(),
-                "previous": previous.model_dump() if previous else None,
+                "previous": generic_payload(previous),
                 "failure_codes": codes, "locked_metric": locked_metric,
             }, ensure_ascii=False)},
         ],
