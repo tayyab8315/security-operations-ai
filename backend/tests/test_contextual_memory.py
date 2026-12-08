@@ -20,8 +20,13 @@ class ScriptedGateway:
         self.decisions=iter(decisions)
         self.routing_inputs=[]
         self.routing_calls=0
+        self.context_reviews=[]
+        self.context_verdicts=iter(())
 
     def chat(self,*,task,messages,**kwargs):
+        if task=="verification" and "Independently review contextual interpretation" in messages[0]["content"]:
+            self.context_reviews.append(json.loads(messages[-1]["content"]))
+            return body(next(self.context_verdicts,{"accepted":True}))
         if task in ("routing","verification") and "Classify intent for the active company" in messages[0]["content"]:
             data=json.loads(messages[-1]["content"])
             self.routing_inputs.append(data)
@@ -39,7 +44,7 @@ class Engine:
         self.calls.append((question,kwargs))
         rows=[{"active_count":1,"former_count":1}] if len(self.calls)==1 else [{"name":"Example"}]
         return QueryOutcome(status="ok",question=question,rows=rows,columns=list(rows[0]),
-                            summary="Verified result.",verification={"verified":True})
+                            summary="Verified result.",verification={"verified":True,"semantic_contract":{"version":1,"sha256":"fixture","requirements":{"entity_population":"active_employee"}}})
 
 
 def turn(w,question,conversation=1,role="admin",business_user_id=None,user=7):
@@ -72,6 +77,9 @@ def test_native_messages_and_verified_result_across_workflow_instances(monkeypat
     ctx=g.routing_inputs[-1]["conversation_context"]
     assert [m["role"] for m in ctx["recent_messages"]]==["user","assistant"]
     assert ctx["last_verified_turn"]["result_sample"]==[{"active_count":1,"former_count":1}]
+    assert ctx["last_verified_turn"]["semantic_contract"]["requirements"]["entity_population"]=="active_employee"
+    assert ctx["last_verified_turn"]["intent_contract"]["version"]==1
+    assert e.calls[-1][1]["canonical_intent"]["payload"]["relation"]=="follow_up"
     assert ctx["previous_turn"]["intent"]["operation"]=="count"
     assert e.calls[-1][0]=="List names of working and former guards"
     assert e.calls[-1][1]["original_question"]=="mjy dono k name btao"
@@ -95,7 +103,7 @@ def test_pending_clarification_preserves_original_operation(monkeypatch):
     assert pending["resolved_question"]=="Count open shifts"
     assert e.calls[-1][1]["conversation_context"]["pending_clarification"]==pending
     assert e.calls[-1][1]["previous_clarification"]=="Which definition of open shifts?"
-    snapshot=fresh.graph().get_state({"configurable":{"thread_id":"conv-1"}}).values
+    snapshot=fresh.graph().get_state({"configurable":{"thread_id":graph.thread_id_for(1)}}).values
     assert snapshot["pending_clarification"]=={}
     assert len(snapshot["messages"])==4
 
@@ -107,6 +115,7 @@ def test_unrelated_topic_and_principal_change(monkeypatch):
     turn(w,"Count other records")
     assert g.routing_inputs[-1]["conversation_context"]["last_verified_turn"]
     assert e.calls[-1][1]["conversation_context"]=={}
+    assert e.calls[-1][1]["reference_context"]["last_verified_turn"]
     turn(w,"Count records",role="guard",business_user_id=42)
     assert not g.routing_inputs[-1]["conversation_context"]["recent_messages"]
     assert g.routing_inputs[-1]["conversation_context"]["last_verified_turn"] is None
@@ -118,7 +127,7 @@ def test_history_is_bounded_with_native_remove_messages(monkeypatch):
     w,g,e=workflow(monkeypatch,[db("Count records") for _ in range(11)])
     for n in range(11):
         turn(w,"Count records "+str(n))
-    state=w.graph().get_state({"configurable":{"thread_id":"conv-1"}}).values
+    state=w.graph().get_state({"configurable":{"thread_id":graph.thread_id_for(1)}}).values
     assert len(state["messages"])==MAX_MESSAGES
     assert prompt_context(state)["recent_messages"][0]["text"]=="Count records 3"
 
@@ -212,3 +221,49 @@ def test_language_switch_followup_preserves_constraints_and_current_language(mon
     assert e.calls[-1][1]["data_intent"]["requested_filters"]==["site 4","October 2026"]
     assert e.calls[-1][1]["conversation_context"]["relation"]=="correction"
     assert len(e.calls)==3
+
+
+def test_mislabeled_new_followup_is_independently_corrected(monkeypatch):
+    fragment = db("inn mn sy kitny males hain?", "new","roman_urdu")
+    expanded = db("Count male employees within the currently employed population","follow_up","roman_urdu")
+    w,g,e = workflow(monkeypatch,[db("Count currently employed employees"),fragment])
+    g.context_verdicts=iter([{"accepted":False,"replacement":expanded},{"accepted":True}])
+    turn(w,"How many employees are currently employed?")
+    result=turn(w,"inn mn sy kitny males hain?")
+    assert result["route"]=="database"
+    assert result["resolved_question"]==expanded["standalone_question"]
+    assert result["verification"]["routing"]["context_review"]=="corrected"
+    assert e.calls[-1][0]==expanded["standalone_question"]
+    assert e.calls[-1][1]["conversation_context"]["relation"]=="follow_up"
+    assert g.context_reviews[0]["original_input"]["conversation_context"]["last_verified_turn"]
+    assert g.routing_calls==2 and len(g.context_reviews)==2
+
+
+def test_unresolved_context_never_reaches_database(monkeypatch):
+    fragment=db("How many of them are male?","new")
+    w,g,e=workflow(monkeypatch,[db("Count current employees"),fragment])
+    g.context_verdicts=iter([{"accepted":False,"clarification_question":"Which population do you mean?"}])
+    turn(w,"Count current employees")
+    result=turn(w,"How many of them are male?")
+    assert result["route"]=="clarification"
+    assert len(e.calls)==1
+    assert result["verification"]["routing"]["status"]=="context_unresolved"
+
+
+def test_complete_repeat_is_not_rejected_by_string_equality(monkeypatch):
+    question="Count open shifts"
+    w,g,e=workflow(monkeypatch,[db(question),db(question,"follow_up")])
+    g.context_verdicts=iter([{"accepted":True}])
+    turn(w,question)
+    result=turn(w,question)
+    assert result["route"]=="database"
+    assert len(e.calls)==2
+    assert result["verification"]["routing"]["context_review"]=="accepted"
+
+
+def test_context_review_cannot_override_retrieval_route(monkeypatch):
+    w,g,e=workflow(monkeypatch,[db("Count records"),db("Count other records")])
+    g.context_verdicts=iter([{"accepted":False,"replacement":{"route":"schema_metadata","metadata_operation":"table_list"}}])
+    turn(w,"Count records")
+    assert turn(w,"Count other records")["route"]=="clarification"
+    assert len(e.calls)==1

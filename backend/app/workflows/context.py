@@ -26,11 +26,13 @@ def clipped(value, limit=MAX_MESSAGE_CHARS):
 
 
 def principal_scope(state):
+    from app.company.tenant import resolve_tenant
     profile=get_company_profile()
+    tenant=resolve_tenant(profile=profile)
     return {"user_id":state.get("user_id"),"role":state.get("role"),
             "business_user_id":state.get("business_user_id"),
             "company_id":profile.id,"profile_version":profile.version,
-            "deployment_id":(profile.pilot_binding or {}).get("deployment_id")}
+            "deployment_id":tenant.deployment_id}
 
 
 def message_history(state):
@@ -103,6 +105,9 @@ def persist_context(state):
           "route":route,"relation":relation,
           "interpreted_utterance":clipped(state.get("interpreted_utterance"),MAX_QUESTION_CHARS),
           "intent":_intent_snapshot(state.get("data_intent"))}
+    sealed=state.get("canonical_intent") or {}
+    if sealed.get("sha256"):
+        turn["intent_contract"]={"version":1,"sha256":sealed["sha256"]}
     updates["previous_turn"]=turn
     updates["context_summary"]="route="+route
     pending=state.get("pending_clarification") or {}
@@ -114,7 +119,7 @@ def persist_context(state):
             "resolved_question":turn["resolved_question"],
             "clarification_question":clipped(state.get("clarification_question") or answer),
             "intent":turn["intent"],"request_id":req}
-    elif route=="technical_error" and relation in ("clarification_answer","correction","unresolved") and pending:
+    elif route=="technical_error" and relation in ("clarification_answer","correction","follow_up","unresolved") and pending:
         updates["pending_clarification"]=pending
     else:
         updates["pending_clarification"]={}
@@ -126,6 +131,13 @@ def persist_context(state):
         # Keep only bounded result metadata and samples, not SQL, model
         # diagnostics, credentials, raw documents or full result sets.
         samples=[{k:_cell(row[k]) for k in cols if k in row} for row in rows[:MAX_RESULT_ROWS] if isinstance(row,dict)]
+        semantic_contract=(db.get("verification") or {}).get("semantic_contract")
+        if isinstance(semantic_contract,dict):
+            # This was produced by the verified SQL engine, not the router.
+            # It is historical semantic reference material, never an access grant.
+            import json
+            if len(json.dumps(semantic_contract,ensure_ascii=False))<=10000:
+                turn["semantic_contract"]=semantic_contract
         updates["last_verified_turn"]={**turn,"answer_excerpt":answer,
             "columns":cols,"result_sample":samples,"returned_row_count":len(rows),
             "sample_is_partial":len(rows)>MAX_RESULT_ROWS or len(db.get("columns") or [])>MAX_RESULT_COLUMNS,

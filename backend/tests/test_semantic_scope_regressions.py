@@ -48,3 +48,30 @@ def test_active_shift_population_metadata():
     r=req(entity_population="active_shift")
     assert not errors(r,"SELECT shift_id FROM shifts WHERE status=1")
     assert errors(r,"SELECT shift_id FROM shifts WHERE status=0")
+
+
+def test_scalar_population_cannot_silently_narrow_to_registered_subtype():
+    r=req(entity_population="active_employee",entity_counts=[
+        {"entity_id":"active_employee","target":"output","output_index":0,"distinct":False}],
+        physical_predicates=[{"table":"users","column":"gender","operator":"eq","value":"male"}])
+    good="SELECT COUNT(*) FROM users WHERE status=1 AND gender='male'"
+    assert not errors(r,good)
+    assert "unrequested_population_restriction" in errors(r,good+" AND role_id=3")
+    permitted=r.model_copy(update={"physical_predicates":[*r.physical_predicates,
+        type(r.physical_predicates[0])(table="users",column="role_id",operator="eq",value=3)]})
+    assert not errors(permitted,good+" AND role_id=3")
+    assert "unrequested_population_restriction" in errors(permitted,good+" AND role_id=3 AND role_id=2")
+
+
+def test_scalar_population_subtype_guard_is_domain_independent():
+    from app.company.entity_rules import EntityRule
+    from app.schema_catalog.service import Catalog,TableInfo,ColumnInfo
+    table=TableInfo(name="devices",primary_key=["id"],
+        columns=[ColumnInfo(name=c,type="INT") for c in ("id","enabled","category")])
+    catalog=Catalog(tables={"devices":table})
+    rules={"enabled_device":EntityRule(description="Enabled devices",table="devices",key="id",filters={"enabled":1}),
+           "enabled_sensor":EntityRule(description="Enabled sensors",table="devices",key="id",filters={"enabled":1,"category":2})}
+    r=req(entity_counts=[{"entity_id":"enabled_device","target":"output","output_index":0,"distinct":False}])
+    good="SELECT COUNT(*) FROM devices WHERE enabled=1"
+    assert not semantic_requirement_errors(r,good,catalog,entity_rules=rules)
+    assert "unrequested_population_restriction" in semantic_requirement_errors(r,good+" AND category=2",catalog,entity_rules=rules)

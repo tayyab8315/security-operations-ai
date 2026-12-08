@@ -1,0 +1,9 @@
+# Phase 26 — frontend integration
+
+The authenticated /api/auth/me response includes server-derived tenant identity (company, deployment and profile version). The frontend keys company queries, workspace lifecycle and preferences by tenant identity, checks company/profile consistency and clears React Query caches when signed out. A 401 from the current authenticated request invalidates that session globally; stale successful responses from an earlier token are discarded. Login failure does not leave a partial session. 403 remains an authorization failure, not a universal logout.
+
+The Sentinel controller uses backend evidence state rather than route alone for live result labels. Historical answers are labeled saved responses, not verified results. Database fallback and incomplete hybrid results are partial, and unavailable/unverified evidence is not represented as successful result tables. Technical diagnostics are restricted in the UI to administrators. The company name is supplied by the backend. The backend remains the actual authorization boundary.
+
+Three Node built-in tests cover evidence status mapping; npm test runs the tests without additional dependencies. Phase 24 CI #156 and Phase 25 CI #161 passed before this increment. Latest frontend build and CI need verification; no browser visual or end-to-end interaction testing was performed.
+
+Limitations: frontend does not support selecting another tenant, because dynamic multi-company activation is not implemented. Membership revocation uses 403 and does not automatically clear all cached views. Role changes still require a fresh user context; frontend is not a real-time permission monitor. Semantic revision isolation, full storage migration, multi-company security testing and live accuracy gates remain outstanding. Keep PR #14 draft.

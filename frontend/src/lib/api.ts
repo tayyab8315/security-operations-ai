@@ -49,6 +49,7 @@ export interface Me {
   id: number
   email: string
   role: string
+  tenant?: { company_id: string; deployment_id: string; profile_version: number } | null
 }
 
 export interface Citation {
@@ -180,6 +181,7 @@ export class ApiError extends Error {
 }
 
 const TOKEN_KEY = 'secassist.token'
+export const SESSION_EXPIRED = 'workspace-session-expired'
 
 export function getToken(): string | null {
   return sessionStorage.getItem(TOKEN_KEY)
@@ -202,13 +204,20 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
     let message = `Request failed (${resp.status})`
     try {
       const body = await resp.json()
-      message = body?.error?.message || body?.detail || message
+      const detail = body?.error?.message || body?.detail
+      if (typeof detail === 'string') message = detail
     } catch {
       /* keep default message */
     }
+    if (resp.status === 401 && path !== '/api/auth/login' && token && getToken() === token) {
+      setToken(null)
+      window.dispatchEvent(new Event(SESSION_EXPIRED))
+    }
     throw new ApiError(resp.status, message)
   }
-  return resp.json() as Promise<T>
+  const body = await resp.json() as T
+  if (path !== '/api/auth/login' && token !== getToken()) throw new ApiError(409, 'Workspace session changed. Please try again.')
+  return body
 }
 
 export const api = {

@@ -18,6 +18,7 @@ in the Phase 3 execution layer on top of these table/column boundaries.
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -62,11 +63,16 @@ class CatalogIndex:
         return column in self.sensitive.get(table, {})
 
 
-@lru_cache
+@lru_cache(maxsize=8)
+def _cached_catalog_index(tenant, catalog_bytes, profile_json):
+    from app.company.registry import CompanyProfile
+    return catalog_index_from_data(json.loads(catalog_bytes), CompanyProfile.model_validate_json(profile_json))
+
+
 def load_catalog_index() -> CatalogIndex:
-    path = get_settings().catalog_file
-    data = json.loads(path.read_text(encoding="utf-8"))
-    return catalog_index_from_data(data, get_company_profile())
+    from app.schema_catalog.snapshot import active_catalog_snapshot
+    tenant, catalog_bytes, profile_json = active_catalog_snapshot()
+    return deepcopy(_cached_catalog_index(tenant, catalog_bytes, profile_json))
 
 
 def catalog_index_from_data(data, profile):

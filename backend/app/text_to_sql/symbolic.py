@@ -15,7 +15,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr
 
-from app.semantic_layer.definitions import SYNTHETIC_STATUS_COLUMNS, STATUS_VOCABULARIES
+from app.semantic_layer.definitions import get_synthetic_status_columns, get_status_vocabularies
 from app.company.registry import get_company_profile
 from app.company.entity_rules import get_entity_rules, legacy_entity, check_rule_catalog
 from app.text_to_sql.plan import PlanAndSQL, QueryPlan
@@ -131,7 +131,7 @@ class Compiler:
         table = names[column.step]
         if name not in {c["name"] for c in self.view[table]["columns"]}:
             raise UnsupportedContract("Column outside selected authorized schema")
-        if table + "." + name in SYNTHETIC_STATUS_COLUMNS:
+        if table + "." + name in get_synthetic_status_columns():
             raise UnsupportedContract("Synthetic status has no confirmed meaning")
         return aliases[column.step] + "." + name
 
@@ -174,7 +174,7 @@ class Compiler:
             if value is None or isinstance(value, list):
                 raise UnsupportedContract("Comparison requires one scalar")
             vals = [value]
-        vocabulary = STATUS_VOCABULARIES.get(names[col.step] + "." + col.name)
+        vocabulary = get_status_vocabularies().get(names[col.step] + "." + col.name)
         # Observed inferred values are not exhaustive; only confirmed
         # mappings constrain values deterministically.
         if vocabulary and vocabulary["provenance"] == "CONFIRMED" and any(v not in vocabulary["values"] for v in vals):

@@ -12,10 +12,13 @@ and dependency availability must still be verified in the live Codespace.
 
 1. Create a Codespace from this branch or from main after merging.
    Existing Codespaces need to pull changes and **Codespaces: Rebuild Container**.
-2. At https://github.com/settings/codespaces add OPENROUTER_API_KEY and/or
-   GEMINI_API_KEY, restricted to this repository. Optionally set
-   LLM_PRIMARY_PROVIDER=gemini and approved per-task model overrides.
-   Restart the Codespace after adding secrets. No API key is copied into .env.
+2. Open the generated root .env file (setup creates it from .env.example
+   with random local database passwords and JWT secret). Set OPENROUTER_API_KEY
+   and/or GEMINI_API_KEY directly in this file, select LLM_PRIMARY_PROVIDER
+   and approved task models. Codespaces Secrets are not required. Explicit
+   .env entries override process environment values; omitted fields retain
+   environment fallback and defaults. Never commit .env. Existing .env files
+   are preserved; add missing entries manually. Restart the backend after edits.
 3. Once dependency setup finishes, upload the exact original, reviewed
    a_ashfaque.sql to storage/private/a_ashfaque.sql using the VS Code explorer.
    This directory is ignored by Git. Do not commit database files or company

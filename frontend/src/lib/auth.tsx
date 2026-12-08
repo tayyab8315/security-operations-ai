@@ -6,7 +6,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { api, getToken, setToken, type Me } from './api'
+import { api, getToken, setToken, SESSION_EXPIRED, type Me } from './api'
 
 interface AuthState {
   user: Me | null
@@ -41,13 +41,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = useCallback(async (email: string, password: string) => {
     await api.login(email, password)
-    setUser(await api.me())
+    try { setUser(await api.me()) }
+    catch (error) { setToken(null); setUser(null); throw error }
   }, [])
 
   const logout = useCallback(() => {
     setToken(null)
     setUser(null)
   }, [])
+
+  useEffect(() => {
+    window.addEventListener(SESSION_EXPIRED, logout)
+    return () => window.removeEventListener(SESSION_EXPIRED, logout)
+  }, [logout])
 
   return (
     <AuthContext.Provider value={{ user, loading, login, logout }}>

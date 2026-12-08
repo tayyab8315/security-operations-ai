@@ -8,9 +8,13 @@ from app.company.registry import get_company_profile
 METRICS = get_company_profile().metrics
 
 
+def get_metrics():
+    return get_company_profile().metrics
+
+
 def confirmed_metric(value):
     """An unregistered metric is not a confirmed business rule."""
-    if isinstance(value, str) and value not in METRICS:
+    if isinstance(value, str) and value not in get_metrics():
         return None
     return value
 

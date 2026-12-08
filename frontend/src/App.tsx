@@ -39,7 +39,10 @@ function Workspace({ user, company, onLogout }: { user: Me; company: CompanyCont
 export default function App() {
   const { user, loading, logout } = useAuth()
   const queryClient = useQueryClient()
-  const company = useQuery({ queryKey: ['company-context', user?.id], queryFn: api.companyContext, enabled: !!user, staleTime: Infinity })
+  const company = useQuery({ queryKey: ['company-context', user?.tenant?.deployment_id, user?.tenant?.profile_version, user?.id], queryFn: api.companyContext, enabled: !!user, staleTime: Infinity })
+  useEffect(() => {
+    if (!user && !loading) { void queryClient.cancelQueries(); queryClient.clear() }
+  }, [user, loading, queryClient])
   const signOut = useCallback(() => {
     logout()
     void queryClient.cancelQueries()
@@ -48,5 +51,6 @@ export default function App() {
   if (loading || (user && company.isLoading)) return <div className="login-wrap"><span className="spinner" role="status" aria-label="Loading workspace" /></div>
   if (!user) return <Login />
   if (!company.data) return <div className="login-wrap"><div className="login-card"><h2>Workspace unavailable</h2><p className="muted">Could not load your company configuration.</p><button className="primary-button" onClick={() => company.refetch()}>Retry</button><button className="secondary-button" onClick={signOut}>Sign out</button></div></div>
-  return <Workspace key={`${company.data.id}:${user.id}`} user={user} company={company.data} onLogout={signOut} />
+  if (user.tenant && (company.data.id !== user.tenant.company_id || company.data.version !== user.tenant.profile_version)) return <div className="login-wrap"><div className="login-card"><h2>Workspace configuration changed</h2><p>Sign in again to load your authorized workspace.</p><button className="primary-button" onClick={signOut}>Sign out</button></div></div>
+  return <Workspace key={`${company.data.id}:${user.tenant?.deployment_id ?? 'legacy'}:${company.data.version}:${user.id}:${user.role}`} user={user} company={company.data} onLogout={signOut} />
 }

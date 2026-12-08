@@ -797,5 +797,22 @@
     "active_guard_count": "active_guard",
     "active_employee_count": "active_employee",
     "deployed_guard_count": "deployed_guard"
+  },
+  "metric_response_templates": {
+    "active_employee_count": {
+      "english": "There are currently {n} employees in the company.",
+      "roman_urdu": "Company mein is waqt {n} employees hain.",
+      "urdu": "کمپنی میں اس وقت {n} ملازمین ہیں۔"
+    },
+    "active_guard_count": {
+      "english": "There are currently {n} employed guards.",
+      "roman_urdu": "Hamare paas is waqt {n} employed guards hain.",
+      "urdu": "اس وقت {n} گارڈز ملازمت میں ہیں۔"
+    },
+    "deployed_guard_count": {
+      "english": "There are {n} employed guards with deployed assignments.",
+      "roman_urdu": "Hamare paas {n} deployed guards hain jo abhi employed hain.",
+      "urdu": "اس وقت {n} ملازم گارڈز تعینات ہیں۔"
+    }
   }
 }

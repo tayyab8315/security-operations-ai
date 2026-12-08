@@ -7,6 +7,8 @@ indistinguishable from a nonexistent one (404).
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
+import json
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
@@ -16,6 +18,8 @@ from app.auth.deps import CurrentUser, get_current_user
 from app.core.errors import AppError
 from app.database.models import ChatMessage, Conversation, Role
 from app.database.session import get_db
+from app.database.resources import business_tenant_scope
+from app.company.storage_scope import deployment_id, record_scope
 from app.monitoring.audit import write_audit
 from app.workflows.graph import get_workflow
 
@@ -27,10 +31,18 @@ class ChatRequest(BaseModel):
     conversation_id: int | None = None
 
 
+def conversation_principal(user):
+    from app.company.tenant import resolve_tenant
+    tenant = user.tenant or resolve_tenant()
+    return hashlib.sha256(json.dumps([tenant.company_id, tenant.deployment_id,
+        tenant.profile_version, user.id, user.role.value, user.business_user_id],
+        separators=(",", ":")).encode()).hexdigest()
+
+
 def _own_conversation(db: Session, user: CurrentUser, conversation_id: int) -> Conversation:
     conv = (
         db.query(Conversation)
-        .filter(Conversation.id == conversation_id, Conversation.user_id == user.id)
+        .filter(Conversation.id == conversation_id, Conversation.user_id == user.id, record_scope(Conversation), Conversation.principal_digest == conversation_principal(user))
         .one_or_none()
     )
     if conv is None:
@@ -49,19 +61,20 @@ def chat(
     if payload.conversation_id is not None:
         conv = _own_conversation(db, user, payload.conversation_id)
     else:
-        conv = Conversation(user_id=user.id, title=payload.message.strip()[:80])
+        conv = Conversation(user_id=user.id, title=payload.message.strip()[:80], deployment_id=deployment_id(), principal_digest=conversation_principal(user))
         db.add(conv)
         db.commit()
         db.refresh(conv)
 
-    result = get_workflow().chat(
-        user_id=user.id,
-        user_email=user.email,
-        role=user.role.value,
-        business_user_id=user.business_user_id,
-        conversation_id=conv.id,
-        message=payload.message,
-    )
+    with business_tenant_scope(user.tenant):
+        result = get_workflow().chat(
+            user_id=user.id,
+            user_email=user.email,
+            role=user.role.value,
+            business_user_id=user.business_user_id,
+            conversation_id=conv.id,
+            message=payload.message,
+        )
 
     # Enforce disclosure at the API boundary, including after a role downgrade.
     result["sql"] = result.get("sql") if user.role == Role.admin else None
@@ -95,7 +108,7 @@ def list_conversations(
 ) -> dict:
     convs = (
         db.query(Conversation)
-        .filter(Conversation.user_id == user.id)
+        .filter(Conversation.user_id == user.id, record_scope(Conversation))
         .order_by(Conversation.updated_at.desc())
         .all()
     )

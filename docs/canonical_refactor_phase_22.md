@@ -1,0 +1,9 @@
+# Phase 22 — tenant-bound business resource resolution
+
+The approved deployment and authenticated tenant identity are checked before business connection selection. Chat and direct SQL entry points propagate the authenticated tenant via a request context; a mismatched identity is rejected, and nested scopes cannot switch tenant. Existing trusted standalone/operator calls still resolve the current approved deployment. The resolver checks the reviewed catalog/database binding and creates a SQLAlchemy URL from trusted configuration, not request content.
+
+A lock-protected business pool registry replaces the single engine. Pools are keyed by immutable tenant context and complete private URL, including credentials; different bindings cannot reuse a pool. Maximum 16 pools, each with five steady connections and five overflow connections, ten-second checkout timeout, pre-ping and recycle. Capacity exhaustion fails closed. Shutdown disposes pools. MariaDB read-only execution and database grants remain unchanged.
+
+Two offline regression tests exercise concurrent pool reuse, tenant/credential separation, capacity, cleanup and foreign identity rejection. Previous CI #135 failed in pilot resource binding after migration 0007 because the approved application table inventory omitted the two new tables. The allowlist now includes exactly tenant_registrations and tenant_memberships; other unknown tables are still rejected.
+
+Limitations: this is a resource-selection foundation, not full login-based multi-company switching. The runtime admits only its currently approved deployment. Existing app database, catalog caches, document stores and permission policies are still process-level. Context propagation and physical isolation require integration tests. No production database changes or live accuracy claim. Do not enable shared multi-company operation until remaining isolation gates pass.

@@ -119,7 +119,7 @@ def test_independent_reconciliation_requires_explicit_proof():
     old = req("employee")
     revised = req("active_employee")
     response = dict(accepted=True, requirements_conflict=True, correction_reason="The request restricts employed users.",
-                    revised_requirements=revised.model_dump())
+                    revised_requirements=revised.model_dump(exclude={"guard_counts","guard_population"}))
     def call(messages):
         return {"choices": [{"message": {"content": json.dumps(response)}}]}
     kwargs = dict(call=call, question="List employed users", context={}, sql=sql,
@@ -156,7 +156,7 @@ def test_reconciliation_retry_gets_specific_proof_feedback():
     def call(messages):
         prompts.append(messages)
         reply=dict(accepted=True,requirements_conflict=True,correction_reason="Correct the employment scope",
-                   revised_requirements=next(replies).model_dump())
+                   revised_requirements=next(replies).model_dump(exclude={"guard_counts","guard_population"}))
         return {"choices":[{"message":{"content":json.dumps(reply)}}]}
     result,_=reconcile_requirements(call=call, question="List employed users",context={},sql=sql,
         schema="users(user_id,status)",definitions=[],previous=old,codes=["entity_population_unproved"],

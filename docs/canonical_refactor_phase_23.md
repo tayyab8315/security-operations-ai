@@ -1,0 +1,9 @@
+# Phase 23 — schema and semantic metadata foundation
+
+Structural catalog and permission-index loaders now use the same snapshot resolver. It checks the approved profile path, configured database name and the pilot catalog digest, then returns tenant identity, exact catalog bytes and serialized profile. Bounded eight-entry caches are keyed by these values. Returned structural and permission objects are defensive copies so caller mutation cannot poison cached objects. New content selects a new cache entry.
+
+Runtime call sites in SQL planning, schema selection, symbolic compilation, linking, semantic requirements, routing, adaptive planning and deterministic response verification now obtain active profile definitions, status vocabularies, synthetic status columns, synonyms and metrics at call time. Existing compatibility exports remain for legacy callers and tests. Metric validation resolves the current profile rather than the import-time metric map.
+
+Two offline tests exercise deployment/content cache separation, defensive copying and runtime metadata access using synthetic profiles. Existing Phase 22 CI #139 passed before this increment.
+
+Limitations: active profile resolution still supports only one approved deployment per process. This is not complete dynamic multi-company activation. Structural and permission loaders independently obtain snapshots, so operator edits during a request are not atomic; deploy reviewed artifacts immutably. The compatibility constants and other legacy dependencies require a later audit. Reviewed semantic-table revisions are still company-keyed, not deployment-keyed; document and memory storage isolation remain outstanding. Catalog reads, profile serialization and copying may add overhead; no measured performance or live accuracy claim. Keep the PR draft pending CI and integration validation.

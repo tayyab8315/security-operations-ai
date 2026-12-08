@@ -25,6 +25,7 @@ from qdrant_client.models import (
 )
 
 from app.core.config import get_settings
+from app.company.storage_scope import deployment_id, vector_scope
 from app.rag.embeddings import _sanitize_proxy_env, get_embedder, sparse_encode
 
 RRF_K = 60
@@ -56,6 +57,7 @@ def ensure_collection(client: QdrantClient) -> None:
 
 def _permission_filter(user_id: int, role: str) -> Filter:
     return Filter(
+        must=[vector_scope()],
         should=[
             FieldCondition(key="owner_id", match=MatchValue(value=user_id)),
             FieldCondition(key="allowed_roles", match=MatchValue(value=role)),
@@ -70,13 +72,14 @@ def index_chunks(client: QdrantClient, *, document: dict, chunks: list[dict]) ->
     points = []
     for chunk, dense in zip(chunks, dense_vectors):
         idx, vals = sparse_encode(chunk["text"])
-        point_id = str(uuid.uuid5(NAMESPACE, f"{document['id']}:{chunk['chunk_index']}"))
+        point_id = str(uuid.uuid5(NAMESPACE, f"{deployment_id()}:{document['id']}:{chunk['chunk_index']}"))
         chunk["point_id"] = point_id
         points.append(
             PointStruct(
                 id=point_id,
                 vector={"dense": dense, "sparse": SparseVector(indices=idx, values=vals)},
                 payload={
+                    "deployment_id": document.get("deployment_id") or deployment_id(),
                     "doc_id": document["id"],
                     "chunk_id": chunk["db_id"],
                     "chunk_index": chunk["chunk_index"],
@@ -102,7 +105,7 @@ def delete_document_points(client: QdrantClient, doc_id: int) -> None:
         collection_name=collection_name(),
         wait=True,
         points_selector=FilterSelector(
-            filter=Filter(must=[FieldCondition(key="doc_id", match=MatchValue(value=doc_id))])
+            filter=Filter(must=[vector_scope(), FieldCondition(key="doc_id", match=MatchValue(value=doc_id))])
         ),
     )
 
@@ -148,6 +151,7 @@ def hybrid_search(
         payload = entry["payload"] or {}
         results.append({
             "point_id": point_id,
+            "deployment_id": payload.get("deployment_id"),
             "doc_id": payload.get("doc_id"),
             "chunk_id": payload.get("chunk_id"),
             "title": payload.get("title"),

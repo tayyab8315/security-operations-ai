@@ -8,6 +8,7 @@ are admitted, with citation metadata taken from the application database.
 from sqlalchemy import select
 from app.database.models import Document, DocumentChunk, Role
 from app.database.session import get_session_factory
+from app.company.storage_scope import record_scope
 
 
 def authorized_candidates(rows, *, user_id, role, session=None):
@@ -21,7 +22,7 @@ def authorized_candidates(rows, *, user_id, role, session=None):
             return authorized_candidates(rows,user_id=user_id,role=role,session=db)
     records=session.execute(select(DocumentChunk,Document).join(
         Document,Document.id==DocumentChunk.document_id).where(
-        DocumentChunk.id.in_(ids),Document.status=="indexed")).all()
+        DocumentChunk.id.in_(ids),Document.status=="indexed",record_scope(Document))).all()
     allowed={ch.id:(ch,d) for ch,d in records
              if d.owner_id==user_id or role in (d.allowed_roles or [])}
     result=[]
@@ -30,6 +31,8 @@ def authorized_candidates(rows, *, user_id, role, session=None):
         if match is None:
             continue
         ch,d=match
+        if row.get("deployment_id") != d.deployment_id:
+            continue
         if row.get("doc_id")!=d.id or not ch.point_id or str(row.get("point_id"))!=ch.point_id:
             continue
         if not isinstance(row.get("text"),str) or not row["text"].strip():

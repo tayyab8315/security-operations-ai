@@ -32,11 +32,8 @@ def create_access_token(*, subject: str, role: str) -> str:
         "iat": now,
         "exp": now + timedelta(minutes=settings.jwt_expire_minutes),
     }
-    from app.company.registry import get_company_profile
-    profile = get_company_profile()
-    if profile.runtime == "generic_pilot":
-        payload["company_id"] = profile.id
-        payload["deployment_id"] = profile.pilot_binding["deployment_id"]
+    from app.company.tenant import resolve_tenant
+    payload.update(resolve_tenant(settings=settings).claims())
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
 
 
@@ -46,11 +43,9 @@ def decode_access_token(token: str) -> dict:
         payload = jwt.decode(token, settings.jwt_secret, algorithms=[settings.jwt_algorithm])
         from app.company.registry import get_company_profile
         profile = get_company_profile()
-        if profile.runtime == "generic_pilot" and (payload.get("company_id") != profile.id or
-                payload.get("deployment_id") != profile.pilot_binding["deployment_id"]):
-            raise AuthError("Token belongs to a different deployment")
-        if profile.runtime != "generic_pilot" and ("company_id" in payload or "deployment_id" in payload):
-            raise AuthError("Token belongs to a different deployment")
+        from app.company.tenant import resolve_tenant, validate_token_tenant
+        validate_token_tenant(payload, resolve_tenant(settings=settings, profile=profile),
+            allow_legacy=profile.runtime == "security_v1" and not settings.company_require_bound_tokens)
         return payload
     except jwt.PyJWTError as exc:
         raise AuthError("Invalid or expired token") from exc

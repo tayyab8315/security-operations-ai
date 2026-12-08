@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from app.schema_catalog.service import Catalog, load_catalog
 from app.database.models import Role
 from app.core.config import get_settings
-from app.semantic_layer.definitions import TERM_TABLE_SYNONYMS
+from app.semantic_layer.definitions import get_term_table_synonyms
 
 _TOKEN = re.compile(r"[^\W]+", re.UNICODE)
 MAX_TABLES = 16
@@ -53,7 +53,7 @@ def _score_tables(question: str, catalog: Catalog) -> dict[str, float]:
             scores[name] = score
     # synonym map (English + Roman Urdu business terms)
     for token in token_set:
-        for table in TERM_TABLE_SYNONYMS.get(token, []):
+        for table in get_term_table_synonyms().get(token, []):
             if table in catalog.tables:
                 scores[table] = scores.get(table, 0.0) + 4.0
     # multi-word synonym keys (e.g. "leave balance" handled by tokens anyway)

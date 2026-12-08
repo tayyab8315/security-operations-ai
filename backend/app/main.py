@@ -78,7 +78,15 @@ def create_app() -> FastAPI:
                 "on first chat",
                 type(exc).__name__,
             )
-        yield
+        try:
+            yield
+        finally:
+            from app.llm.runtime import runtime
+            runtime.close()
+            from app.database.business import close_business_pools
+            close_business_pools()
+            from app.core.cache import close_redis_clients
+            close_redis_clients()
 
     app = FastAPI(
         title=get_company_profile().assistant_title,
@@ -116,7 +124,10 @@ def create_app() -> FastAPI:
 
     @app.get("/api/auth/me")
     def me(user: CurrentUser = Depends(get_current_user)) -> dict:
-        return {"id": user.id, "email": user.email, "role": user.role.value}
+        return {"id": user.id, "email": user.email, "role": user.role.value,
+                "tenant": ({"company_id": user.tenant.company_id,
+                            "deployment_id": user.tenant.deployment_id,
+                            "profile_version": user.tenant.profile_version} if user.tenant else None)}
 
     # CORS: development frontend origin only (Vite dev server). In
     # production the SPA is served by this same process (see below), so

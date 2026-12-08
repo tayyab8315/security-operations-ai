@@ -20,4 +20,5 @@ PYTHONPATH=backend python -m pytest -q \
  backend/tests/test_semantic_scope_regressions.py \
  backend/tests/test_semantic_conflicts.py \
  backend/tests/test_contextual_memory.py backend/tests/test_rag_security.py backend/tests/test_relationship_suite.py \
- backend/tests/test_agent_tools.py backend/tests/test_retrieval_ranking.py backend/tests/test_response_format.py backend/tests/test_chat_sql_visibility.py
+ backend/tests/test_agent_tools.py backend/tests/test_retrieval_ranking.py backend/tests/test_response_format.py backend/tests/test_chat_sql_visibility.py \
+ backend/tests/test_performance_paths.py backend/tests/test_scope_review.py backend/tests/test_conversational_intelligence.py backend/tests/test_gateway_providers.py backend/tests/test_generic_prompt_contract.py backend/tests/test_intent_contract.py

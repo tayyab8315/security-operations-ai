@@ -15,6 +15,7 @@ request a filtered view for the tables selected by schema linking.
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -152,9 +153,14 @@ class Catalog:
         return "\n".join(lines)
 
 
-@lru_cache
+@lru_cache(maxsize=8)
+def _cached_catalog(tenant, catalog_bytes, profile_json):
+    return catalog_from_data(json.loads(catalog_bytes))
+
+
 def load_catalog() -> Catalog:
-    return catalog_from_data(json.loads(get_settings().catalog_file.read_text(encoding="utf-8")))
+    from app.schema_catalog.snapshot import active_catalog_snapshot
+    return deepcopy(_cached_catalog(*active_catalog_snapshot()))
 
 
 def catalog_from_data(data: dict) -> Catalog:

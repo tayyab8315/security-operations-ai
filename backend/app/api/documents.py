@@ -9,6 +9,7 @@ from app.auth.deps import CurrentUser, get_current_user
 from app.core.errors import PermissionDeniedError
 from app.database.models import Document, Role
 from app.database.session import get_db
+from app.company.storage_scope import record_scope
 from app.ingestion.service import delete_document, ingest_document
 from app.monitoring.audit import write_audit
 from app.rag import service as rag_service
@@ -99,7 +100,7 @@ def list_documents(
 ) -> dict:
     """Documents visible to the caller: their own uploads, documents whose
     allowed_roles include their role, and (for admins) everything."""
-    docs = db.query(Document).order_by(Document.id.desc()).all()
+    docs = db.query(Document).filter(record_scope(Document)).order_by(Document.id.desc()).all()
     visible = []
     for d in docs:
         if (
@@ -123,7 +124,7 @@ def remove_document(
     user: CurrentUser = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> dict:
-    doc = db.query(Document).filter(Document.id == doc_id).one_or_none()
+    doc = db.query(Document).filter(Document.id == doc_id, record_scope(Document)).one_or_none()
     if doc is None:
         from app.core.errors import AppError
 

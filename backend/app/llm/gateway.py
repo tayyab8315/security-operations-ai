@@ -39,13 +39,13 @@ import httpx
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError, NotConfiguredError
-from app.llm.budget import bounded_timeout, remaining_seconds, check_retry_delay
+from app.llm.budget import bounded_timeout, remaining_seconds, record_turn_usage
+from app.llm.retry_policy import AttemptBudget, retry_after_seconds, retry_delay
 from app.core.logging import get_logger
 
 log = get_logger("llm.gateway")
 
-TASKS = ("routing", "planning", "sql", "rag", "verification", "response")
-PROVIDERS = ("openrouter", "gemini")
+from app.llm.task_policy import TASKS, PROVIDERS, resolve_task_policy
 
 
 class _ModelUnavailableError(AppError):
@@ -54,6 +54,10 @@ class _ModelUnavailableError(AppError):
 
 class _TransientError(AppError):
     """Retryable provider failure (HTTP 429 / 5xx / transport / timeout)."""
+
+    def __init__(self, message, *, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 @dataclass
@@ -64,6 +68,7 @@ class GatewayStatus:
     allowed_providers: list[str]
     primary_provider: str = "openrouter"
     provider_configured: dict[str, bool] = field(default_factory=dict)
+    task_configured: dict[str, bool] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -81,6 +86,8 @@ class OpenRouterGateway:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
         self._cooldowns: dict[tuple[str, str], float] = {}
+        from app.llm.runtime import runtime
+        self._runtime = runtime if self.settings.llm_shared_runtime_enabled else None
 
     # -- configuration ---------------------------------------------------
     def _endpoint(self, provider: str) -> _ProviderEndpoint:
@@ -120,20 +127,27 @@ class OpenRouterGateway:
                 allowed_providers=self.settings.allowed_providers,
                 primary_provider=primary,
                 provider_configured=configured_map,
+                task_configured={task: False for task in TASKS},
             )
         serving = in_order[0]
-        models = {task: self.settings.model_for_provider(serving, task) for task in TASKS}
+        policies = {task: resolve_task_policy(self.settings, task) for task in TASKS}
+        task_configured = {task: bool(policy.routes) for task, policy in policies.items()}
+        models = {task: policy.routes[0][1][0] if policy.routes else ""
+                  for task, policy in policies.items()}
         if serving == primary:
             reason = f"API key present ({primary})"
         else:
             reason = f"Primary provider {primary} not configured; serving via {serving}"
+        if not all(task_configured.values()):
+            reason = "One or more LLM tasks have no authorized configured route"
         return GatewayStatus(
-            configured=True,
+            configured=all(task_configured.values()),
             reason=reason,
             models=models,
             allowed_providers=self.settings.allowed_providers,
             primary_provider=primary,
             provider_configured=configured_map,
+            task_configured=task_configured,
         )
 
     def ping(self) -> GatewayStatus:
@@ -209,6 +223,7 @@ class OpenRouterGateway:
         max_tokens: int | None,
         tools: list[dict] | None = None,
         model: str | None = None,
+        attempts: AttemptBudget | None = None,
     ) -> dict:
         """One provider's bounded-retry call sequence (shared call path).
 
@@ -233,14 +248,28 @@ class OpenRouterGateway:
         url = f"{endpoint.base_url.rstrip('/')}/chat/completions"
         self._sanitize_no_proxy()
         last_exc: Exception | None = None
-        for attempt in range(endpoint.max_retries + 1):
+        attempts = attempts if attempts is not None else AttemptBudget(self.settings.llm_http_attempt_limit)
+        for attempt in range(max(0, endpoint.max_retries) + 1):
+            started = time.perf_counter()
             try:
-                with httpx.Client(timeout=bounded_timeout(endpoint.timeout_seconds)) as client:
-                    resp = client.post(url, json=payload, headers=headers)
+                attempts.claim()
+                timeout = bounded_timeout(endpoint.timeout_seconds)
+                pooled = (self._runtime.client(self._runtime.scope(provider, endpoint.base_url, endpoint.api_key))
+                          if self._runtime is not None else None)
+                if pooled is not None:
+                    resp = pooled.post(url, json=payload, headers=headers,
+                                       timeout=bounded_timeout(endpoint.timeout_seconds))
+                else:
+                    with httpx.Client(timeout=timeout) as client:
+                        resp = client.post(url, json=payload, headers=headers)
+                log.info("llm_attempt task=%s provider=%s model=%s attempt=%d http_status=%d elapsed_ms=%d",
+                         task, provider, payload["model"], attempt+1, resp.status_code,
+                         round((time.perf_counter()-started)*1000))
                 remaining_seconds()
                 if resp.status_code == 429 or resp.status_code >= 500:
                     raise _TransientError(
-                        f"{provider} transient error: HTTP {resp.status_code}"
+                        f"{provider} transient error: HTTP {resp.status_code}",
+                        retry_after=retry_after_seconds(getattr(resp, "headers", None)),
                     )
                 if resp.status_code == 404:
                     raise _ModelUnavailableError(f"{provider} model unavailable: HTTP 404")
@@ -255,19 +284,29 @@ class OpenRouterGateway:
                     usage = {}
                     body["usage"] = usage
                 usage["provider"] = provider
+                record_turn_usage(usage)
                 return body
             except _TransientError as exc:
                 last_exc = exc
-                if attempt < endpoint.max_retries:
-                    check_retry_delay(2**attempt)
-                    time.sleep(2**attempt)
+                if attempt >= endpoint.max_retries or not attempts.available():
+                    break
+                delay = retry_delay(attempt, exc.retry_after, max_wait=self.settings.llm_retry_max_wait_seconds)
+                if delay is None:
+                    break
+                time.sleep(delay)
             except httpx.HTTPError as exc:
+                log.warning("llm_transport_failure task=%s provider=%s model=%s attempt=%d error=%s elapsed_ms=%d",
+                            task, provider, payload["model"], attempt+1, type(exc).__name__,
+                            round((time.perf_counter()-started)*1000))
                 last_exc = _TransientError(
                     f"{provider} transport error: {type(exc).__name__}"
                 )
-                if attempt < endpoint.max_retries:
-                    check_retry_delay(2**attempt)
-                    time.sleep(2**attempt)
+                if attempt >= endpoint.max_retries or not attempts.available():
+                    break
+                delay = retry_delay(attempt, None, max_wait=self.settings.llm_retry_max_wait_seconds)
+                if delay is None:
+                    break
+                time.sleep(delay)
         assert last_exc is not None
         raise last_exc
 
@@ -289,27 +328,57 @@ class OpenRouterGateway:
         NotConfiguredError when no provider key is configured, AppError on
         provider/HTTP failure.
         """
-        in_order = self._require_configured()
+        policy = resolve_task_policy(self.settings, task)
+        if not policy.routes:
+            raise NotConfiguredError("No authorized configured LLM route for this task")
+        from app.llm.prompt_registry import identify_prompt
+        prompt = identify_prompt(messages, task=task)
+        if prompt is not None:
+            log.info("llm_prompt task=%s prompt_id=%s prompt_version=%s template_sha256=%s",
+                     task, prompt.prompt_id, prompt.version, prompt.template_sha256)
+        else:
+            log.info("llm_prompt task=%s prompt_id=unregistered", task)
+        from app.llm.prompt_budget import check_prompt_budget
+        measured = check_prompt_budget(messages, tools, limit=policy.input_budget_bytes)
+        log.info("llm_input_size task=%s message_bytes=%s tool_bytes=%s",
+                 task, measured.message_bytes, measured.tool_bytes)
         last_failure: AppError | None = None
-        for provider in in_order:
-            primary = self.settings.model_for_provider(provider, task)
-            raw = (self.settings.gemini_fallback_models if provider == "gemini"
-                   else self.settings.openrouter_fallback_models)
-            models = list(dict.fromkeys([primary] + [m.strip() for m in raw.split(",") if m.strip()]))[:4]
+        attempts = AttemptBudget(policy.http_attempt_limit)
+        for provider, models in policy.routes:
             for model in models:
                 remaining_seconds()
+                if not attempts.available():
+                    from app.llm.retry_policy import AttemptBudgetExceeded
+                    raise AttemptBudgetExceeded()
                 key = (provider, model)
-                if self._cooldowns.get(key, 0) > time.monotonic():
+                endpoint = self._endpoint(provider)
+                shared_key = ((*self._runtime.scope(provider, endpoint.base_url, endpoint.api_key), model)
+                              if self._runtime is not None else None)
+                cooling = (self._runtime.cooling(shared_key) if self._runtime is not None
+                           else self._cooldowns.get(key, 0) > time.monotonic())
+                if cooling:
+                    log.info("llm_cooldown_skip task=%s provider=%s model=%s", task, provider, model)
                     continue
                 try:
                     body = self._call_provider(provider, task=task, messages=messages,
                         structured=structured, temperature=temperature, max_tokens=max_tokens,
-                        tools=tools, model=model)
+                        tools=tools, model=model, attempts=attempts)
+                    body["usage"]["http_attempts"] = attempts.used
                     self._cooldowns.pop(key, None)
+                    # Shared cooldowns expire naturally. A concurrent success
+                    # must not erase a newer failure recorded by another call.
+                    log.info("llm_served task=%s provider=%s requested_model=%s actual_model=%s",
+                             task, provider, model, body["model"])
                     return body
                 except (_TransientError, _ModelUnavailableError) as exc:
                     last_failure = exc
-                    self._cooldowns[key] = time.monotonic() + max(0, self.settings.llm_model_cooldown_seconds)
+                    hint = getattr(exc, "retry_after", None)
+                    cooldown = max(0, self.settings.llm_model_cooldown_seconds,
+                        min(hint or 0, self.settings.llm_retry_after_cooldown_cap_seconds))
+                    if self._runtime is not None:
+                        self._runtime.failed(shared_key, cooldown)
+                    else:
+                        self._cooldowns[key] = time.monotonic() + cooldown
                     log.warning("LLM model unavailable: %s/%s", provider, model)
         if last_failure is not None:
             raise last_failure
