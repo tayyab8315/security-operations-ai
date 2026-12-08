@@ -44,7 +44,7 @@ from app.workflows import intent
 from app.workflows.adaptive import pure_social
 from app.workflows.context_review import ContextReview, context_review_messages
 from app.workflows.intent_contract import RETRIEVAL_ROUTES, seal, source_question, checked_intent
-from app.semantic_layer.metrics import METRICS
+from app.semantic_layer.metrics import get_metrics
 from app.workflows.context import (reset_for_principal, prompt_context, previous_user_questions, persist_context)
 from app.agents import conversation, schema_metadata
 from app.workflows.memory import get_checkpointer, thread_id_for
@@ -951,7 +951,7 @@ def verified_database_response(db, language):
     # Use only an independently confirmed registry metric, never an
     # arbitrary model-created column alias as a semantic label.
     metric=review.get("confirmed_metric")
-    if metric not in METRICS or columns != [metric] or type(value) is not int or value < 0:
+    if metric not in get_metrics() or columns != [metric] or type(value) is not int or value < 0:
         return None
     labels={
         "active_employee_count":("There are currently {n} employees in the company.","Company mein is waqt {n} employees hain.","کمپنی میں اس وقت {n} ملازمین ہیں۔"),
