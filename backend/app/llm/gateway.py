@@ -45,8 +45,7 @@ from app.core.logging import get_logger
 
 log = get_logger("llm.gateway")
 
-TASKS = ("routing", "planning", "sql", "rag", "verification", "response")
-PROVIDERS = ("openrouter", "gemini")
+from app.llm.task_policy import TASKS, PROVIDERS, resolve_task_policy
 
 
 class _ModelUnavailableError(AppError):
@@ -69,6 +68,7 @@ class GatewayStatus:
     allowed_providers: list[str]
     primary_provider: str = "openrouter"
     provider_configured: dict[str, bool] = field(default_factory=dict)
+    task_configured: dict[str, bool] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -127,20 +127,27 @@ class OpenRouterGateway:
                 allowed_providers=self.settings.allowed_providers,
                 primary_provider=primary,
                 provider_configured=configured_map,
+                task_configured={task: False for task in TASKS},
             )
         serving = in_order[0]
-        models = {task: self.settings.model_for_provider(serving, task) for task in TASKS}
+        policies = {task: resolve_task_policy(self.settings, task) for task in TASKS}
+        task_configured = {task: bool(policy.routes) for task, policy in policies.items()}
+        models = {task: policy.routes[0][1][0] if policy.routes else ""
+                  for task, policy in policies.items()}
         if serving == primary:
             reason = f"API key present ({primary})"
         else:
             reason = f"Primary provider {primary} not configured; serving via {serving}"
+        if not all(task_configured.values()):
+            reason = "One or more LLM tasks have no authorized configured route"
         return GatewayStatus(
-            configured=True,
+            configured=all(task_configured.values()),
             reason=reason,
             models=models,
             allowed_providers=self.settings.allowed_providers,
             primary_provider=primary,
             provider_configured=configured_map,
+            task_configured=task_configured,
         )
 
     def ping(self) -> GatewayStatus:
@@ -320,6 +327,9 @@ class OpenRouterGateway:
         NotConfiguredError when no provider key is configured, AppError on
         provider/HTTP failure.
         """
+        policy = resolve_task_policy(self.settings, task)
+        if not policy.routes:
+            raise NotConfiguredError("No authorized configured LLM route for this task")
         from app.llm.prompt_registry import identify_prompt
         prompt = identify_prompt(messages, task=task)
         if prompt is not None:
@@ -328,17 +338,12 @@ class OpenRouterGateway:
         else:
             log.info("llm_prompt task=%s prompt_id=unregistered", task)
         from app.llm.prompt_budget import check_prompt_budget
-        measured = check_prompt_budget(messages, tools, limit=self.settings.llm_input_budget_bytes)
+        measured = check_prompt_budget(messages, tools, limit=policy.input_budget_bytes)
         log.info("llm_input_size task=%s message_bytes=%s tool_bytes=%s",
                  task, measured.message_bytes, measured.tool_bytes)
-        in_order = self._require_configured()
         last_failure: AppError | None = None
-        attempts = AttemptBudget(self.settings.llm_http_attempt_limit)
-        for provider in in_order:
-            primary = self.settings.model_for_provider(provider, task)
-            raw = (self.settings.gemini_fallback_models if provider == "gemini"
-                   else self.settings.openrouter_fallback_models)
-            models = list(dict.fromkeys([primary] + [m.strip() for m in raw.split(",") if m.strip()]))[:4]
+        attempts = AttemptBudget(policy.http_attempt_limit)
+        for provider, models in policy.routes:
             for model in models:
                 remaining_seconds()
                 if not attempts.available():
