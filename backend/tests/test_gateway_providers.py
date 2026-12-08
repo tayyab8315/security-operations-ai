@@ -238,7 +238,7 @@ def test_mock_settings_ignore_deployment_environment(monkeypatch):
     assert s.gemini_max_tokens == 2048
 
 
-def test_explicit_dotenv_llm_settings_override_codespace_secrets(tmp_path, monkeypatch):
+def test_explicit_dotenv_settings_override_codespace_secrets(tmp_path, monkeypatch):
     dotenv = tmp_path / ".env"
     dotenv.write_text(
         "GEMINI_API_KEY=file-test-key\n"
@@ -264,7 +264,7 @@ def test_explicit_dotenv_llm_settings_override_codespace_secrets(tmp_path, monke
     assert s.gemini_model == "file-model"
     assert s.gemini_model_for("sql") == "file-sql-model"
     assert s.gemini_fallback_models == ""
-    assert s.business_db_password == "injected-db-fixture"
+    assert s.business_db_password == "file-db-fixture"
     assert Settings(_env_file=dotenv, gemini_api_key="constructor-fixture").gemini_api_key == "constructor-fixture"
 
 
