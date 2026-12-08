@@ -85,6 +85,8 @@ def create_app() -> FastAPI:
             runtime.close()
             from app.database.business import close_business_pools
             close_business_pools()
+            from app.core.cache import close_redis_clients
+            close_redis_clients()
 
     app = FastAPI(
         title=get_company_profile().assistant_title,
