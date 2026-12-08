@@ -8,7 +8,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 
 from app.core.errors import AppError
-from app.llm.budget import remaining_seconds
+from app.llm.budget import remaining_seconds, claim_turn_attempt
 
 
 class AttemptBudgetExceeded(AppError):
@@ -28,6 +28,7 @@ class AttemptBudget:
         remaining_seconds()
         if not self.available():
             raise AttemptBudgetExceeded()
+        claim_turn_attempt()
         self.used += 1
 
 
