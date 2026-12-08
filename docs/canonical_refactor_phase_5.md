@@ -1,0 +1,9 @@
+# Centralized prompt registry — first migration
+
+Three active system templates are now defined in app/llm/prompt_registry.py: routing.intent, database.requirements and database.schema_selection. Their generic content and shared multilingual interpretation policy are centralized. Each has a stable ID, version, LLM task, output-contract name and SHA-256 fingerprint. The registry is immutable and exposes a static manifest without prompt content, runtime data or secrets.
+
+Runtime supervisor and schema-selection callers compose reviewed company profile rules per request; classification input also resolves the active profile per request. Compatibility SYSTEM constants and the former interpretation module import remain for historical consumers. Dynamic authorized schema, definitions, business entities, metrics and user context remain separate payloads. Existing task schemas, structured recovery, security checks and optional compiler instructions are preserved. No business-specific question mapping is added.
+
+Tests in the existing offline generic prompt suite cover registry immutability and fingerprints, request-time profile composition, isolation of static metadata from company rules, and absence of selected legacy business fields.
+
+Limits: this is the first registry migration, not a complete prompt inventory or full tenant-aware runtime. Remaining generation, SQL review, RAG, onboarding, response, social, context-review and recovery prompts still need migration. Global profile/metrics/capability caches and fixed SQL dialect are outside this increment. Prompt budget enforcement and per-call version telemetry remain pending; static version numbers must be bumped manually when templates change. Existing wording is deliberately preserved to minimize semantic regressions. Live accuracy, latency and tenant isolation are not established by offline tests.
