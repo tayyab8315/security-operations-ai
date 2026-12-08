@@ -132,6 +132,8 @@ class Settings(BaseSettings):
     benchmark_relationship_suite_enabled: bool = False  # optional FK smoke suite
     benchmark_structural_suite_enabled: bool = False  # separate catalog-derived smoke suite
     semantic_schema_rank_enabled: bool = False  # optional local embedding hints, no hard pruning
+    progressive_schema_selection_enabled: bool = False  # opt-in after live evaluation
+    progressive_schema_top_k: int = Field(default=8, ge=2, le=50)
     semantic_table_registry_enabled: bool = False  # reviewed descriptive hints; admin-only initially
     schema_semantic_enabled: bool = True
     schema_min_semantic_score: float = 0.30
