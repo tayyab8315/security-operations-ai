@@ -19,16 +19,15 @@ sys.path.insert(0, str(ROOT / "backend"))
 def write_env():
     if ENV.exists():
         return
-    content = {
-        "APP_ENV": "dev",
-        "JWT_SECRET": secrets.token_hex(32),
-        "BUSINESS_DB_PASSWORD": secrets.token_hex(24),
-        "APP_DB_PASSWORD": secrets.token_hex(24),
-        # API keys are read from Codespaces environment variables, not written.
-    }
+    # Start from the documented local configuration, not injected secrets.
+    template = (ROOT / ".env.example").read_text(encoding="utf-8")
+    for key, length in (("JWT_SECRET", 32), ("BUSINESS_DB_PASSWORD", 24),
+                        ("APP_DB_PASSWORD", 24)):
+        template = template.replace(f"{key}=CHANGE_ME", f"{key}={secrets.token_hex(length)}", 1)
     fd = os.open(ENV, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w") as file:
-        file.write("".join(f"{k}={v}\n" for k, v in content.items()))
+        file.write(template)
+
 
 
 def command(args, sql):
