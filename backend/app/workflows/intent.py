@@ -4,7 +4,7 @@ import json
 import re
 from typing import Literal
 from pydantic import BaseModel, ConfigDict
-from app.semantic_layer.metrics import DataIntent, METRICS
+from app.semantic_layer.metrics import DataIntent, get_metrics
 from app.company.registry import get_company_profile
 from app.llm.prompt_registry import compose_prompt
 
@@ -43,7 +43,7 @@ def classify_input(raw, resolved, previous, previous_clarification=None, *, conv
     return json.dumps({"original_question": raw, "resolved_question": resolved,
                        "previous_user_question": previous, "previous_clarification": previous_clarification,
                        "conversation_context": conversation_context or {},
-                       "confirmed_metrics": METRICS,
+                       "confirmed_metrics": get_metrics(),
                        "approved_entity_descriptions": {name: rule.description for name,rule in profile.entity_rules.items()},
                        "company_context": profile.public_context()}, ensure_ascii=False)
 
