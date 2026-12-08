@@ -26,11 +26,13 @@ def clipped(value, limit=MAX_MESSAGE_CHARS):
 
 
 def principal_scope(state):
+    from app.company.tenant import resolve_tenant
     profile=get_company_profile()
+    tenant=resolve_tenant(profile=profile)
     return {"user_id":state.get("user_id"),"role":state.get("role"),
             "business_user_id":state.get("business_user_id"),
             "company_id":profile.id,"profile_version":profile.version,
-            "deployment_id":(profile.pilot_binding or {}).get("deployment_id")}
+            "deployment_id":tenant.deployment_id}
 
 
 def message_history(state):
