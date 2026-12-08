@@ -223,3 +223,134 @@ def test_reviewer_cannot_replace_established_business_contract(monkeypatch):
         "List role codes", role=Role.admin)
     assert out.status == "error"
     assert out.verification["failure_codes"] == ["intent_contract_revision_requested"]
+    assert out.verification["intent_revalidation"] == "unchanged_or_missing"
+
+
+def test_intent_dispute_replans_from_original_inputs_not_candidate(monkeypatch):
+    from types import SimpleNamespace
+    from app.text_to_sql import engine
+    from app.database.models import Role
+    from app.workflows.intent_contract import digest
+
+    calls, executed, review_contracts = [], [], []
+    disputed_sql = "SELECT role_id FROM roles"
+    corrected_sql = "SELECT role_code FROM roles"
+    original = "List role codes"
+    old = {**_role_list_requirements(), "outputs": ["role_id"], "instructions": ["List role IDs"]}
+    new = _role_list_requirements()
+    extractions = iter([old, new])
+    candidates = iter([disputed_sql, corrected_sql])
+    reference = {"last_verified_turn": {"question": "List roles"}}
+
+    class Gateway:
+        def chat(self, *, task, messages, **kwargs):
+            calls.append(task)
+            if task == "planning" and "Independently extract" in messages[0]["content"]:
+                if "re-evaluate the original request from scratch" in messages[0]["content"]:
+                    payload = json.loads(messages[-1]["content"])
+                    assert payload["original_question"] == original
+                    assert payload["reference_context"] == reference
+                    assert "sql" not in payload and "previous" not in payload
+                    assert "revised_requirements" not in payload
+                    assert disputed_sql not in messages[-1]["content"]
+                    assert "IGNORE_THIS_REVIEW_PROPOSAL" not in messages[-1]["content"]
+                return response(next(extractions))
+            if task == "planning":
+                return response({"tables": ["roles"]})
+            if task == "sql":
+                sql = next(candidates)
+                value = _role_list_candidate(sql)
+                value["plan"]["expected_columns"] = ["role_id" if sql == disputed_sql else "role_code"]
+                return response(value)
+            payload = json.loads(messages[-1]["content"])
+            review_contracts.append(payload["independent_requirements"])
+            if payload["sql"] == disputed_sql:
+                return response({"accepted": False, "reason": "Wrong initial interpretation",
+                                 "requirements_conflict": True,
+                                 "correction_reason": "IGNORE_THIS_REVIEW_PROPOSAL",
+                                 "revised_requirements": {**old, "outputs": None}})
+            assert payload["sql"] == corrected_sql
+            return response({"accepted": True, "reason": "Matches the original request"})
+
+    def execute(sql):
+        executed.append(sql)
+        return SimpleNamespace(rows=[{"role_code": "guard"}], columns=["role_code"],
+                               truncated=False, row_count=1)
+
+    monkeypatch.setattr(engine, "execute_sql", execute)
+    out = engine.TextToSQLEngine(settings=_fixed_contract_settings(), gateway=Gateway()).ask(
+        original, role=Role.admin, reference_context=reference)
+    assert out.status == "ok", out.error
+    assert executed == [corrected_sql]
+    assert calls == ["planning", "planning", "sql", "verification"] * 2
+    assert out.usage["llm_calls"] == 8
+    assert out.attempts == 2
+    assert out.verification["intent_revalidation"] == "replanned"
+    contract = out.verification["semantic_contract"]
+    assert contract["revision"] == 2
+    assert contract["previous_sha256"] == digest(review_contracts[0])
+    assert contract["initial_sha256"] == contract["sha256"] == digest(review_contracts[1])
+    assert contract["reconciled"] is False
+
+
+def test_second_intent_dispute_does_not_restart_again(monkeypatch):
+    from app.text_to_sql import engine
+    from app.database.models import Role
+    calls = []
+    values = iter([_role_list_requirements(),
+                   {**_role_list_requirements(), "instructions": ["Return the role code field"]}])
+
+    class Gateway:
+        def chat(self, *, task, messages, **kwargs):
+            calls.append(task)
+            if task == "planning" and "Independently extract" in messages[0]["content"]:
+                return response(next(values))
+            if task == "planning":
+                return response({"tables": ["roles"]})
+            if task == "sql":
+                return response(_role_list_candidate("SELECT role_code FROM roles"))
+            return response({"accepted": False, "reason": "Unresolved intent",
+                             "requirements_conflict": True})
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Unresolved intent must not execute")
+
+    monkeypatch.setattr(engine, "execute_sql", forbidden)
+    out = engine.TextToSQLEngine(settings=_fixed_contract_settings(), gateway=Gateway()).ask(
+        "List role codes", role=Role.admin)
+    assert out.status == "error"
+    assert calls == ["planning", "planning", "sql", "verification"] * 2
+    assert out.verification["intent_revalidation"] == "replan_not_accepted"
+    assert out.verification["failure_codes"] == ["intent_contract_revision_requested"]
+    assert "_revalidation_source_sha256" not in out.verification
+
+
+def test_intent_revalidation_invalid_output_never_generates_second_sql(monkeypatch):
+    from app.text_to_sql import engine
+    from app.database.models import Role
+    calls = []
+
+    class Gateway:
+        def chat(self, *, task, messages, **kwargs):
+            calls.append(task)
+            if task == "planning" and "Independently extract" in messages[0]["content"]:
+                if "re-evaluate the original request from scratch" in messages[0]["content"]:
+                    return response({"outputs": "invalid"})
+                return response(_role_list_requirements())
+            if task == "planning":
+                return response({"tables": ["roles"]})
+            if task == "sql":
+                return response(_role_list_candidate("SELECT role_code FROM roles"))
+            return response({"accepted": False, "reason": "Unresolved intent",
+                             "requirements_conflict": True})
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Invalid replacement must not execute")
+
+    monkeypatch.setattr(engine, "execute_sql", forbidden)
+    out = engine.TextToSQLEngine(settings=_fixed_contract_settings(), gateway=Gateway()).ask(
+        "List role codes", role=Role.admin)
+    assert out.status == "error"
+    assert calls.count("sql") == calls.count("verification") == 1
+    assert calls.count("planning") == 4
+    assert "requirements_not_established" in out.verification["failure_codes"]
