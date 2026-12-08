@@ -296,6 +296,13 @@ class OpenRouterGateway:
         NotConfiguredError when no provider key is configured, AppError on
         provider/HTTP failure.
         """
+        from app.llm.prompt_registry import identify_prompt
+        prompt = identify_prompt(messages, task=task)
+        if prompt is not None:
+            log.info("llm_prompt task=%s prompt_id=%s prompt_version=%s template_sha256=%s",
+                     task, prompt.prompt_id, prompt.version, prompt.template_sha256)
+        else:
+            log.info("llm_prompt task=%s prompt_id=unregistered", task)
         in_order = self._require_configured()
         last_failure: AppError | None = None
         for provider in in_order:
