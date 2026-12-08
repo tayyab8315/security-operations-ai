@@ -212,3 +212,26 @@ def test_language_switch_followup_preserves_constraints_and_current_language(mon
     assert e.calls[-1][1]["data_intent"]["requested_filters"]==["site 4","October 2026"]
     assert e.calls[-1][1]["conversation_context"]["relation"]=="correction"
     assert len(e.calls)==3
+
+
+def test_unexpanded_followup_is_repaired_before_database_execution(monkeypatch):
+    fragment = db("How many of them are male?", "follow_up")
+    expanded = db("Count male employees within the currently employed population", "follow_up")
+    w,g,e = workflow(monkeypatch,[db("Count currently employed employees"),fragment,expanded])
+    turn(w,"How many employees are currently employed?")
+    result=turn(w,"How many of them are male?")
+    assert result["route"]=="database"
+    assert result["resolved_question"]==expanded["standalone_question"]
+    assert result["verification"]["routing"]["status"]=="repaired"
+    assert e.calls[-1][0]==expanded["standalone_question"]
+    assert g.routing_calls==3
+
+
+def test_unexpanded_followup_never_reaches_database(monkeypatch):
+    fragment = db("How many of them are male?", "follow_up")
+    w,g,e = workflow(monkeypatch,[db("Count current employees"),fragment,fragment])
+    turn(w,"Count current employees")
+    result=turn(w,"How many of them are male?")
+    assert result["route"]=="technical_error"
+    assert len(e.calls)==1
+    assert "expand_context_reference_or_mark_new" in result["verification"]["routing"]["codes"]

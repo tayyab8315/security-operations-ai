@@ -32,7 +32,7 @@ from app.core.logging import get_logger
 from app.database.models import Role
 from app.llm.gateway import OpenRouterGateway
 from app.llm.budget import turn_budget
-from app.llm.structured import decide, DecisionFailure
+from app.llm.structured import decide, DecisionFailure, DecisionValidationError
 from app.rag import service as rag_service
 from app.text_to_sql.engine import TextToSQLEngine
 from app.workflows.agent_tools import check_draft
@@ -235,8 +235,17 @@ class ChatWorkflow:
             if decision.interpreted_utterance is not None and not (0 < len(decision.interpreted_utterance.strip()) <= 8000):
                 raise ValueError("invalid interpreted utterance")
             if relation_for(decision) != "new" and previous and decision.route in ("database","documents","hybrid"):
-                if not (decision.standalone_question or "").strip():
-                    raise ValueError("Resolved standalone follow-up required")
+                standalone = (decision.standalone_question or "").strip()
+                if not standalone:
+                    raise DecisionValidationError("resolved_standalone_followup_required")
+                def normalized_text(value):
+                    return " ".join((value or "").casefold().split()).rstrip("?.!؟۔").strip()
+                # A continuing retrieval must actually resolve the reference.
+                # A complete independent question should instead be marked new.
+                if normalized_text(standalone) in {
+                    normalized_text(raw), normalized_text(decision.interpreted_utterance)
+                }:
+                    raise DecisionValidationError("expand_context_reference_or_mark_new")
             if decision.route == "hybrid" and not (
                 (decision.database_question or "").strip() and (decision.document_question or "").strip()
             ):
@@ -500,17 +509,11 @@ class ChatWorkflow:
             except (AppError, ValueError, TypeError, KeyError, IndexError, AttributeError):
                 pass
             return {"final_answer": intent.scope_reply(language, unavailable=True)}
-        if (route=="general" and getattr(getattr(self,"settings",None),"adaptive_execution_enabled",False)
-                and language in ("english","roman_urdu","urdu")):
-            act=state.get("social_act")
-            if act in ("greeting","thanks","farewell","wellbeing","acknowledgement"):
-                return {"final_answer":intent.social_fallback(act,language),
-                        "verification":{"response_strategy":"classified_social"}}
-            if act in ("capabilities","greeting_and_capabilities"):
-                prefix=intent.social_fallback(act,language)
-                return {"final_answer":(" ".join(p for p in (prefix,intent.capabilities(language)) if p)),
-                        "verification":{"response_strategy":"approved_capabilities"}}
-        return {"final_answer": conversation.respond(self, state)}
+        # Nonliteral social/capability acts are model interpretations, not
+        # verified facts. Use the existing question-aware reviewed conversation
+        # path rather than converting an unchecked label into a final answer.
+        return {"final_answer": conversation.respond(self, state),
+                "verification":{"response_strategy":"question_aware_conversation"}}
 
     def node_clarify(self, state: ChatState) -> dict:
         if not state.get("final_answer"):
@@ -574,7 +577,10 @@ class ChatWorkflow:
                 return {"route": "clarification", "denial": True, "final_answer": _text("access_denied", language)}
             return {"route": "technical_error", "final_answer": _text("technical_error", language)}
         if route == "documents" and doc.get("status") != "evidence":
-            return {"final_answer": _text("technical_error" if doc.get("status")=="error" else "insufficient", language)}
+            verification = dict(state.get("verification") or {})
+            verification["evidence_sufficiency"] = "retrieval_error" if doc.get("status")=="error" else "insufficient"
+            return {"final_answer": _text("technical_error" if doc.get("status")=="error" else "insufficient", language),
+                    "verification": verification}
         if route == "hybrid" and db.get("status") != "ok" and doc.get("status") != "evidence":
             db_message=_text("access_denied" if db.get("status")=="denied" else "technical_error",language)
             return {"final_answer": db_message+" "+_text("technical_error" if doc.get("status")=="error" else "insufficient",language)}
@@ -709,6 +715,10 @@ class ChatWorkflow:
         verification["reflection_checks"] = reflection_checks
         verification["reflection_status"] = reflection_status
         verification["deterministic_fallback"] = not accepted
+        if route in ("documents","hybrid"):
+            verification["evidence_sufficiency"] = ("supported" if accepted else
+                "insufficient" if reflection_status=="insufficient_evidence" or doc.get("status")!="evidence"
+                else "not_verified")
         return {"final_answer": draft, "citations": citations,
                 "verification": verification}
 

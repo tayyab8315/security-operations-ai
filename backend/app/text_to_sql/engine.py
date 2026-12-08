@@ -298,6 +298,7 @@ class TextToSQLEngine:
             outcome = self._ask(question, **kwargs)
         outcome.verification["engine_elapsed_ms"] = round((perf_counter()-started)*1000)
         outcome.verification["engine_stage_ms"] = dict(self._stage_ms)
+        outcome.verification["engine_unattributed_ms"] = max(0, outcome.verification["engine_elapsed_ms"] - sum(self._stage_ms.values()))
         outcome.verification["llm_task_usage"] = self._task_usage
         outcome.usage.update({"llm_calls":self._llm_calls,"prompt_tokens":self._prompt_tokens,"completion_tokens":self._completion_tokens})
         return outcome
@@ -337,6 +338,7 @@ class TextToSQLEngine:
             return outcome
         if self.settings.sql_schema_drift_check or getattr(self.settings, "sql_schema_detailed_drift_check", False) or get_company_profile().runtime == "generic_pilot":
             from app.schema_catalog.drift import ensure_current
+            drift_started = perf_counter()
             try:
                 if ensure_current(self.catalog, detailed=getattr(self.settings, "sql_schema_detailed_drift_check", False)):
                     outcome.error = "Live schema differs from reviewed catalog; administrator review required."
@@ -344,6 +346,8 @@ class TextToSQLEngine:
             except Exception:
                 outcome.error = "Could not verify the live database schema."
                 return outcome
+            finally:
+                self._stage("schema_drift", drift_started)
         # Approved question templates remain reference fixtures. Dynamic
         # semantic contracts can now be compiled without asking the LLM for SQL.
         symbolic_enabled = getattr(self.settings, "sql_symbolic_enabled", True)
@@ -381,7 +385,8 @@ class TextToSQLEngine:
                 and getattr(self.settings,"adaptive_execution_enabled",False)
                 and getattr(self.settings,"sql_joint_planning_enabled",False)
                 and getattr(self.settings,"sql_semantic_requirements_enabled",True)
-                and not (previous_questions or previous_clarification or conversation_context)):
+                and (not (previous_questions or previous_clarification or conversation_context)
+                     or (conversation_context or {}).get("relation") in ("follow_up","clarification_answer","correction"))):
             try:
                 joint=decide(call=lambda prompt:self._call_llm(prompt,task="planning"),
                     messages=joint_messages(question,metadata,all_definitions,symbolic_enabled=symbolic_enabled,**context),

@@ -234,9 +234,13 @@ class OpenRouterGateway:
         self._sanitize_no_proxy()
         last_exc: Exception | None = None
         for attempt in range(endpoint.max_retries + 1):
+            started = time.perf_counter()
             try:
                 with httpx.Client(timeout=bounded_timeout(endpoint.timeout_seconds)) as client:
                     resp = client.post(url, json=payload, headers=headers)
+                log.info("llm_attempt task=%s provider=%s model=%s attempt=%d http_status=%d elapsed_ms=%d",
+                         task, provider, payload["model"], attempt+1, resp.status_code,
+                         round((time.perf_counter()-started)*1000))
                 remaining_seconds()
                 if resp.status_code == 429 or resp.status_code >= 500:
                     raise _TransientError(
@@ -262,6 +266,9 @@ class OpenRouterGateway:
                     check_retry_delay(2**attempt)
                     time.sleep(2**attempt)
             except httpx.HTTPError as exc:
+                log.warning("llm_transport_failure task=%s provider=%s model=%s attempt=%d error=%s elapsed_ms=%d",
+                            task, provider, payload["model"], attempt+1, type(exc).__name__,
+                            round((time.perf_counter()-started)*1000))
                 last_exc = _TransientError(
                     f"{provider} transport error: {type(exc).__name__}"
                 )
@@ -300,12 +307,15 @@ class OpenRouterGateway:
                 remaining_seconds()
                 key = (provider, model)
                 if self._cooldowns.get(key, 0) > time.monotonic():
+                    log.info("llm_cooldown_skip task=%s provider=%s model=%s", task, provider, model)
                     continue
                 try:
                     body = self._call_provider(provider, task=task, messages=messages,
                         structured=structured, temperature=temperature, max_tokens=max_tokens,
                         tools=tools, model=model)
                     self._cooldowns.pop(key, None)
+                    log.info("llm_served task=%s provider=%s requested_model=%s actual_model=%s",
+                             task, provider, model, body["model"])
                     return body
                 except (_TransientError, _ModelUnavailableError) as exc:
                     last_failure = exc

@@ -1,4 +1,4 @@
-"""One structured planning call for a new nonmetric data request.
+"""One structured planning call for a standalone or resolved nonmetric data request.
 The SQL candidate still needs independent original-intent review and all
 deterministic checks. Ambiguity or malformed planning falls back to the
 separate full requirements and selection workflow.
