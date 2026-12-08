@@ -17,6 +17,7 @@ from app.core.errors import AppError
 from app.database.models import ChatMessage, Conversation, Role
 from app.database.session import get_db
 from app.database.resources import business_tenant_scope
+from app.company.storage_scope import deployment_id, record_scope
 from app.monitoring.audit import write_audit
 from app.workflows.graph import get_workflow
 
@@ -31,7 +32,7 @@ class ChatRequest(BaseModel):
 def _own_conversation(db: Session, user: CurrentUser, conversation_id: int) -> Conversation:
     conv = (
         db.query(Conversation)
-        .filter(Conversation.id == conversation_id, Conversation.user_id == user.id)
+        .filter(Conversation.id == conversation_id, Conversation.user_id == user.id, record_scope(Conversation))
         .one_or_none()
     )
     if conv is None:
@@ -50,7 +51,7 @@ def chat(
     if payload.conversation_id is not None:
         conv = _own_conversation(db, user, payload.conversation_id)
     else:
-        conv = Conversation(user_id=user.id, title=payload.message.strip()[:80])
+        conv = Conversation(user_id=user.id, title=payload.message.strip()[:80], deployment_id=deployment_id())
         db.add(conv)
         db.commit()
         db.refresh(conv)
@@ -97,7 +98,7 @@ def list_conversations(
 ) -> dict:
     convs = (
         db.query(Conversation)
-        .filter(Conversation.user_id == user.id)
+        .filter(Conversation.user_id == user.id, record_scope(Conversation))
         .order_by(Conversation.updated_at.desc())
         .all()
     )
