@@ -8,10 +8,10 @@ from __future__ import annotations
 import json
 import re
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from app.semantic_layer.definitions import DEFINITIONS, STATUS_VOCABULARIES
+from app.semantic_layer.definitions import get_definitions, get_status_vocabularies
 from app.company.registry import get_company_profile
 from app.company.entity_rules import rule_payload
-from app.semantic_layer.metrics import MetricId, METRICS, confirmed_metric
+from app.semantic_layer.metrics import MetricId, get_metrics, confirmed_metric
 from app.text_to_sql.linking import LinkedSchema
 from app.schema_catalog.relationships import relationship_groups, expand_paths
 from app.text_to_sql.symbolic import QueryContract, CONTRACT_INSTRUCTIONS
@@ -41,7 +41,7 @@ def definitions_for_schema(catalog, tables):
     names = set(tables)
     known = set(catalog.tables)
     result = []
-    for definition in DEFINITIONS:
+    for definition in get_definitions():
         refs = set(re.findall(r"\b([a-zA-Z_][a-zA-Z_0-9]*)\.[a-zA-Z_][a-zA-Z_0-9]*",
                               definition["definition"] + " " + definition["sql_hint"])) & known
         if refs.issubset(names):
@@ -105,11 +105,11 @@ def selection_messages(question, metadata, definitions, correction=None, *, orig
                  "business_definitions": definitions, "previous_validation_error": correction,
                  "company_context": get_company_profile().public_context(),
                  "approved_entities": rule_payload(),
-                 "status_vocabularies": {k:v for k,v in STATUS_VOCABULARIES.items() if k.split(".")[0] in metadata and k.split(".")[1] in metadata[k.split(".")[0]]["columns"]},
+                 "status_vocabularies": {k:v for k,v in get_status_vocabularies().items() if k.split(".")[0] in metadata and k.split(".")[1] in metadata[k.split(".")[0]]["columns"]},
                  "original_question": original_question or question, "advisory_intent": data_intent or {},
                  "previous_user_questions": previous_questions or [], "previous_clarification": previous_clarification,
                  "conversation_context":conversation_context or {},
-                 "response_language": response_language, "confirmed_metrics": METRICS,
+                 "response_language": response_language, "confirmed_metrics": get_metrics(),
                  "independent_requirements": requirements,
                  **({"full_authorized_table_names": list(full_catalog_names)} if full_catalog_names is not None else {})}, ensure_ascii=False, separators=(",", ":"))}]
 
@@ -120,7 +120,7 @@ def resolve_selection(selection, catalog, allowed):
     if not seeds or len(selection.tables) > len(allowed) or not set(seeds).issubset(allowed):
         raise ValueError("Schema selection contains missing or unauthorized tables")
     if selection.simple_metric:
-        required = set(METRICS[selection.simple_metric]["required_tables"])
+        required = set(get_metrics()[selection.simple_metric]["required_tables"])
         if set(seeds) != required:
             raise ValueError("Unrestricted scalar metric requires exactly its confirmed tables")
     groups = relationship_groups(catalog, metadata)
