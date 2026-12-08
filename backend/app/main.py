@@ -78,7 +78,11 @@ def create_app() -> FastAPI:
                 "on first chat",
                 type(exc).__name__,
             )
-        yield
+        try:
+            yield
+        finally:
+            from app.llm.runtime import runtime
+            runtime.close()
 
     app = FastAPI(
         title=get_company_profile().assistant_title,
