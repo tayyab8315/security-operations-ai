@@ -9,6 +9,8 @@ from sqlalchemy.orm import Session
 
 from app.auth.security import decode_access_token
 from app.company.registry import get_company_profile
+from app.company.tenant import TenantContext, resolve_tenant
+from app.company.membership import membership_allowed
 from app.core.errors import AuthError, PermissionDeniedError
 from app.database.models import Role, UserApp
 from app.database.session import get_db
@@ -22,6 +24,7 @@ class CurrentUser:
     email: str
     role: Role
     business_user_id: int | None = None
+    tenant: TenantContext | None = None
 
 
 def get_current_user(
@@ -37,9 +40,12 @@ def get_current_user(
         raise AuthError("User not found or inactive")
     if get_company_profile().runtime == "generic_pilot" and user.role != Role.admin:
         raise PermissionDeniedError("Company pilot is restricted to administrators")
+    tenant = resolve_tenant()
+    if not membership_allowed(db, user, tenant):
+        raise PermissionDeniedError("Company membership is not authorized")
     return CurrentUser(
         id=user.id, email=user.email, role=user.role,
-        business_user_id=user.business_user_id,
+        business_user_id=user.business_user_id, tenant=tenant,
     )
 
 

@@ -1,0 +1,9 @@
+# Deterministic SQL semantics — explicit root population increment
+
+The existing scalar count subtype check is retained. An additional qualified-AST checker now detects unrequested subtype discriminator predicates for explicitly contracted root populations, including direct lists, grouped queries and simple single-source derived/CTE projection chains. Discriminator columns are derived from reviewed sibling entity rules sharing the table and key, not from company names, user words or hardcoded columns. The checker traces direct projected aliases to their physical origin, examines mandatory WHERE conjuncts in the population chain, and does not treat conditional aggregate expressions or nested SELECT columns as root restrictions.
+
+A matching typed physical predicate can justify a discriminator restriction; a different equality/range, OR expression, or mere NOT NULL obligation cannot authorize arbitrary narrowing. Existing eligibility, SQL authorization, row policy and independent review remain in place. The fixed contract is not changed when the checker rejects a SQL candidate: the normal bounded SQL correction path receives unrequested_population_restriction before execution.
+
+Regression tests cover a synthetic widget domain, direct and grouped lists/counts, explicit conditions, unrelated columns, conditional measures, and hidden filters in derived employee populations. No runtime question templates are introduced.
+
+Limits: this check requires an explicit entity_population and unambiguous single-source lineage. Multi-source joins, related-entity populations, arbitrary non-discriminator filters, HAVING, complex derived aggregates, missing business obligations and general query equivalence remain outside this proof. The existing direct scalar count check still covers its original shapes. This increment does not establish full semantic accuracy or live acceptance. Keep PR #14 draft.

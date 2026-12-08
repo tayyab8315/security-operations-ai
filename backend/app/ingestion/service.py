@@ -18,7 +18,8 @@ from pathlib import Path
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
-from app.core.errors import AppError
+from app.core.errors import AppError, PermissionDeniedError
+from app.company.storage_scope import deployment_id, record_scope, record_allowed
 from app.database.models import Document, DocumentChunk
 from app.ingestion import ocr as ocr_mod
 from app.ingestion.chunking import chunk_blocks
@@ -72,7 +73,7 @@ def ingest_document(
 
     existing = (
         db.query(Document)
-        .filter(Document.owner_id == owner_id, Document.sha256 == sha)
+        .filter(Document.owner_id == owner_id, Document.sha256 == sha, record_scope(Document))
         .one_or_none()
     )
     if existing is not None:
@@ -81,6 +82,7 @@ def ingest_document(
     mime = mimetypes.guess_type(filename)[0] or "application/octet-stream"
     doc = Document(
         owner_id=owner_id,
+        deployment_id=deployment_id(),
         title=title or Path(filename).stem.replace("_", " "),
         filename=filename,
         mime=mime,
@@ -153,7 +155,7 @@ def ingest_document(
         rag_store.index_chunks(
             client,
             document={"id": doc.id, "title": doc.title, "owner_id": owner_id,
-                      "allowed_roles": roles},
+                      "allowed_roles": roles, "deployment_id": doc.deployment_id},
             chunks=chunks,
         )
     except Exception:
@@ -185,7 +187,7 @@ def _ocr_blocks(doc_dir: Path, stored_path: Path, doc: Document) -> list[dict] |
     settings = get_settings()
     from app.company.registry import get_company_profile
     cache_root = settings.document_storage_root if get_company_profile().runtime == "generic_pilot" else settings.document_storage_root.parent
-    cache_dir = cache_root / "ocr_cache" / doc.sha256
+    cache_dir = cache_root / "ocr_cache" / deployment_id() / doc.sha256
     if not ocr_mod.ocr_available():
         return None
     try:
@@ -195,6 +197,8 @@ def _ocr_blocks(doc_dir: Path, stored_path: Path, doc: Document) -> list[dict] |
 
 
 def delete_document(db: Session, *, doc: Document, actor_email: str) -> None:
+    if not record_allowed(doc.deployment_id):
+        raise PermissionDeniedError("Document belongs to a different deployment")
     settings = get_settings()
     client = rag_store.get_client()
     rag_store.delete_document_points(client, doc.id)

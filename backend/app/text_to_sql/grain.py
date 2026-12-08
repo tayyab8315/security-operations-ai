@@ -172,6 +172,108 @@ def sibling_fanout_errors(tree,catalog):
     return list(dict.fromkeys(errors))
 
 
+def _grouped_measure(source, name):
+    """Recognize an ordinary aggregate projected by a grouped source."""
+    if not isinstance(source, Scope) or not isinstance(source.expression, exp.Select):
+        return False
+    group = source.expression.args.get("group")
+    if group is None or any(v for k, v in group.args.items() if k != "expressions"):
+        return False
+    matches = [p for p in source.expression.selects if p.alias_or_name.lower() == name]
+    if len(matches) != 1:
+        return False
+    node = matches[0].this if isinstance(matches[0], exp.Alias) else matches[0]
+    return isinstance(node, (exp.Sum, exp.Count, exp.Avg, exp.Min, exp.Max))
+
+
+def _physical_fk_expansion(scope, anchor, catalog):
+    """Find a reachable declared nonunique FK child outside the key closure.
+
+    Follow only mandatory ON equalities over declared complete FK groups.
+    This is a possible multiplicity witness, not proof of actual row counts.
+    """
+    sources = _sources(scope)
+    covered = {anchor}
+    edges = []
+    for join in scope.expression.args.get("joins") or []:
+        if str(join.args.get("side") or "").upper() not in ("", "LEFT", "INNER"):
+            return False
+        right = join.this.alias_or_name.lower()
+        edges.extend((a, b) for a, b in _equalities(join)
+                     if right in (a[0], b[0]) and a[0] != b[0])
+    # Same complete-key closure as at_most_one; do not equate a
+    # single column of a composite key with a unique row.
+    while True:
+        before = len(covered)
+        for alias, source in sources.items():
+            if alias in covered:
+                continue
+            matched = {a[1] for x, y in edges for a, b in ((x,y),(y,x))
+                       if a[0] == alias and b[0] in covered}
+            if any(key <= matched for key in _key_sets(source, catalog, set())):
+                covered.add(alias)
+        if before == len(covered):
+            break
+    for child, source in sources.items():
+        if child in covered or not isinstance(source, exp.Table):
+            continue
+        info = catalog.table(source.name)
+        if info is None:
+            continue
+        for group in info.foreign_key_groups or [[fk] for fk in info.foreign_keys]:
+            if not group:
+                continue
+            keys = {fk["column"] for fk in group}
+            if any(key <= keys for key in _key_sets(source,catalog,set())):
+                continue
+            for parent in covered:
+                target = sources[parent]
+                if not isinstance(target, exp.Table):
+                    continue
+                if not all(fk["referenced_table"] == target.name.lower() for fk in group):
+                    continue
+                pairs = [((child,fk["column"]),(parent,fk["referenced_column"])) for fk in group]
+                if all((a,b) in edges or (b,a) in edges for a,b in pairs):
+                    return True
+    return False
+
+
+def derived_measure_fanout_errors(tree, catalog):
+    """Detect re-summing a grouped measure after a reachable FK expansion.
+
+    Only simple outer SUM/AVG of a directly projected aggregate is checked.
+    DISTINCT, window aggregates and grouping by a different source are
+    left to typed obligations and independent review. A complete key proof
+    prevents rejection of safe many-to-one joins.
+    """
+    errors = []
+    for scope in traverse_scope(tree):
+        if not isinstance(scope.expression, exp.Select):
+            continue
+        sources = _sources(scope)
+        if len(sources) < 2:
+            continue
+        group = scope.expression.args.get("group")
+        for node in scope.expression.find_all(exp.Sum, exp.Avg):
+            if node.find_ancestor(exp.Select) is not scope.expression or node.find_ancestor(exp.Window):
+                continue
+            col = _direct(node.this)
+            if not col or not _grouped_measure(sources.get(col[0]), col[1]):
+                continue
+            anchor = col[0]
+            if group is not None:
+                # Only same/coarser grain of the aggregated source.
+                # Other grouping dimensions may intentionally allocate a
+                # measure to multiple distinct groups.
+                if any(not _direct(c) or _direct(c)[0] != anchor for c in group.expressions):
+                    continue
+            if at_most_one(scope, anchor, catalog):
+                continue
+            if _physical_fk_expansion(scope, anchor, catalog):
+                errors.append("derived aggregate may be multiplied by related rows; aggregate at its original grain before joining")
+    return list(dict.fromkeys(errors))
+
+
 def result_grain_errors(result, indices):
     """Detect duplicate explicit output keys without claiming completeness."""
     if not indices:

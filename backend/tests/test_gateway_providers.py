@@ -274,3 +274,262 @@ def test_missing_dotenv_llm_value_can_use_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "environment-fixture")
     assert Settings(_env_file=dotenv).gemini_api_key == "environment-fixture"
     assert Settings(_env_file=None).gemini_api_key == "environment-fixture"
+
+
+def test_input_budget_rejects_before_any_provider_call(fake_http):
+    from app.llm.prompt_budget import PromptBudgetExceeded
+    gateway = OpenRouterGateway(_settings(llm_input_budget_bytes=100))
+    with pytest.raises(PromptBudgetExceeded) as exc:
+        gateway.chat(task="routing", messages=[{"role": "user", "content": "x" * 200}])
+    assert exc.value.code == "prompt_budget_exceeded"
+    assert fake_http.calls == []
+
+
+def test_input_budget_counts_utf8_and_tool_schema():
+    from app.llm.prompt_budget import measure_prompt, check_prompt_budget, PromptBudgetExceeded
+    messages = [{"role": "user", "content": "سلام"}]
+    tools = [{"type": "function", "function": {"name": "search", "parameters": {"type": "object"}}}]
+    measured = measure_prompt(messages, tools)
+    assert measured.message_bytes > measure_prompt([{"role": "user", "content": "abcd"}]).message_bytes
+    assert measured.tool_bytes > 0
+    assert check_prompt_budget(messages, tools, limit=measured.total_bytes) == measured
+    with pytest.raises(PromptBudgetExceeded):
+        check_prompt_budget(messages, tools, limit=measured.total_bytes - 1)
+    assert check_prompt_budget(messages, tools, limit=0) == measured
+
+
+def test_input_budget_preserves_complete_messages_on_success(fake_http):
+    from app.llm.prompt_budget import measure_prompt
+    messages = [{"role": "system", "content": "Keep all constraints."},
+                {"role": "user", "content": "Original question"}]
+    fake_http.script = [FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(llm_input_budget_bytes=measure_prompt(messages).total_bytes))
+    gateway.chat(task="planning", messages=messages)
+    assert fake_http.calls[0]["json"]["messages"] == messages
+
+
+def test_shared_runtime_reuses_client_and_scopes_cooldown(monkeypatch):
+    from app.llm import runtime as runtime_module
+    instances, calls = [], []
+    class Client:
+        def __init__(self, **kwargs):
+            instances.append(self)
+            self.closed = False
+        def post(self, url, *, json, headers, timeout):
+            calls.append((self, json["model"], headers["Authorization"], timeout))
+            return FakeResponse(503 if json["model"] == "model-a" and headers["Authorization"] == "Bearer gm-test-key" else 200, OK_BODY)
+        def close(self):
+            self.closed = True
+    monkeypatch.setattr(httpx, "Client", Client)
+    shared = runtime_module.GatewayRuntime()
+    monkeypatch.setattr(runtime_module, "runtime", shared)
+    settings = _settings(llm_shared_runtime_enabled=True, llm_primary_provider="gemini",
+                         gemini_model="model-a", gemini_fallback_models="model-b")
+    try:
+        assert OpenRouterGateway(settings).chat(task="sql", messages=[])["model"] == "model-b"
+        assert OpenRouterGateway(settings).chat(task="sql", messages=[])["model"] == "model-b"
+        assert len(instances) == 1
+        assert [c[1] for c in calls] == ["model-a", "model-b", "model-b"]
+        other = settings.model_copy(update={"gemini_api_key": "other-key"})
+        assert OpenRouterGateway(other).chat(task="sql", messages=[])["model"] == "model-a"
+        assert len(instances) == 2
+        assert calls[-1][0] is not calls[0][0]
+        assert all(c[3] > 0 for c in calls)
+    finally:
+        shared.close()
+    assert all(c.closed for c in instances)
+
+
+def test_shared_runtime_cooldown_expiry_and_disabled_duration(monkeypatch):
+    from app.llm import runtime as runtime_module
+    clock = [100.0]
+    monkeypatch.setattr(runtime_module.time, "monotonic", lambda: clock[0])
+    shared = runtime_module.GatewayRuntime()
+    key = (*shared.scope("gemini", "https://example.test", "fixture"), "model")
+    shared.failed(key, 10)
+    assert shared.cooling(key)
+    clock[0] += 11
+    assert not shared.cooling(key)
+    shared.failed(key, 0)
+    assert not shared.cooling(key)
+    assert "fixture" not in repr(key)
+
+
+def test_http_attempt_budget_spans_retries_and_model_fallbacks(fake_http):
+    from app.llm.retry_policy import AttemptBudgetExceeded
+    fake_http.script = [FakeResponse(503), FakeResponse(503), FakeResponse(503), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(llm_http_attempt_limit=3,
+        openrouter_max_retries=1, openrouter_fallback_models="another-model"))
+    with pytest.raises(AttemptBudgetExceeded):
+        gateway.chat(task="routing", messages=[])
+    assert len(fake_http.calls) == 3
+
+
+def test_retry_after_long_delay_skips_retry_and_preserves_model_cooldown(fake_http, monkeypatch):
+    failure = FakeResponse(429)
+    failure.headers = httpx.Headers({"Retry-After": "120"})
+    fake_http.script = [failure, FakeResponse(200, OK_BODY), FakeResponse(200, OK_BODY)]
+    monkeypatch.setattr(gateway_module.time, "sleep", lambda _: pytest.fail("Long wait must be skipped"))
+    gateway = OpenRouterGateway(_settings(openrouter_max_retries=2,
+        llm_model_cooldown_seconds=1, llm_retry_max_wait_seconds=5))
+    assert gateway.chat(task="routing", messages=[])["usage"]["http_attempts"] == 2
+    assert gateway.chat(task="routing", messages=[])["provider"] == "gemini"
+    assert len(fake_http.calls) == 3
+
+
+def test_retry_after_short_delay_is_honored(fake_http, monkeypatch):
+    failure = FakeResponse(429)
+    failure.headers = httpx.Headers({"Retry-After": "3"})
+    fake_http.script = [failure, FakeResponse(200, OK_BODY)]
+    waits = []
+    monkeypatch.setattr(gateway_module.time, "sleep", waits.append)
+    result = OpenRouterGateway(_settings(openrouter_max_retries=1)).chat(task="routing", messages=[])
+    assert waits == [3.0]
+    assert result["usage"]["http_attempts"] == 2
+
+
+def test_retry_after_parser_and_delay_bounds():
+    from datetime import datetime, timezone
+    from app.llm.retry_policy import retry_after_seconds, retry_delay
+    now = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+    assert retry_after_seconds({"Retry-After": "Tue, 08 Dec 2026 12:00:10 GMT"}, now=now) == 10
+    assert retry_after_seconds({"Retry-After": "Tue, 08 Dec 2026 11:00:00 GMT"}, now=now) == 0
+    for invalid in ("-1", "NaN", "1.5", "nonsense", "9"*129):
+        assert retry_after_seconds({"Retry-After": invalid}) is None
+    assert retry_delay(0, 3, max_wait=5) == 3
+    assert retry_delay(0, 10, max_wait=5) is None
+
+
+def test_task_policy_blocks_unapproved_provider_and_model_fallback(fake_http):
+    fake_http.script = [FakeResponse(503), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(
+        gemini_model="approved", gemini_fallback_models="unapproved",
+        llm_task_policies={"sql": {"providers": ["gemini"], "gemini_models": ["approved"]}}))
+    with pytest.raises(AppError):
+        gateway.chat(task="sql", messages=[])
+    assert len(fake_http.calls) == 1
+    assert fake_http.calls[0]["json"]["model"] == "approved"
+    # Independent task still inherits the deployment routing configuration.
+    assert gateway.chat(task="response", messages=[])["provider"] == "openrouter"
+
+
+def test_task_policy_order_and_configured_model_intersection(fake_http):
+    fake_http.script = [FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(gemini_model="primary",
+        gemini_fallback_models="approved-fallback",
+        llm_task_policies={"planning": {"providers": ["gemini", "openrouter"],
+                                      "gemini_models": ["approved-fallback", "not-configured"]}}))
+    result = gateway.chat(task="planning", messages=[])
+    assert result["provider"] == "gemini"
+    assert fake_http.calls[0]["json"]["model"] == "approved-fallback"
+    assert gateway.config_check().models["planning"] == "approved-fallback"
+
+
+def test_task_policy_no_eligible_route_fails_closed(fake_http):
+    gateway = OpenRouterGateway(_settings(gemini_api_key="",
+        llm_task_policies={"sql": {"providers": ["gemini"]}}))
+    assert not gateway.config_check().configured
+    assert gateway.config_check().task_configured["sql"] is False
+    with pytest.raises(NotConfiguredError):
+        gateway.chat(task="sql", messages=[])
+    assert fake_http.calls == []
+
+
+def test_task_budgets_only_tighten_global_limits(fake_http):
+    from app.llm.task_policy import resolve_task_policy
+    from app.llm.prompt_budget import PromptBudgetExceeded
+    settings = _settings(llm_http_attempt_limit=3, llm_input_budget_bytes=500,
+        llm_task_policies={"sql": {"http_attempt_limit": 10, "input_budget_bytes": 100},
+                           "rag": {"http_attempt_limit": 1, "input_budget_bytes": 1000}})
+    assert resolve_task_policy(settings, "sql").http_attempt_limit == 3
+    assert resolve_task_policy(settings, "rag").input_budget_bytes == 500
+    with pytest.raises(PromptBudgetExceeded):
+        OpenRouterGateway(settings).chat(task="sql", messages=[{"role":"user","content":"x"*200}])
+    assert fake_http.calls == []
+    fake_http.script = [FakeResponse(503), FakeResponse(200, OK_BODY)]
+    with pytest.raises(AppError):
+        OpenRouterGateway(settings).chat(task="rag", messages=[])
+    assert len(fake_http.calls) == 1
+
+
+@pytest.mark.parametrize("policies", [
+    {"unknown": {}}, {"sql": {"providers": []}}, {"sql": {"providers": ["invalid"]}},
+    {"sql": {"gemini_models": ["a", "a"]}}, {"sql": {"http_attempt_limit": 0}},
+    {"sql": {"http_attempt_limit": "2"}}, {"sql": {"unknown": True}},
+])
+def test_invalid_task_policy_configuration_rejected(policies):
+    from pydantic import ValidationError
+    with pytest.raises(ValidationError):
+        _settings(llm_task_policies=policies)
+
+
+def test_turn_budget_shared_across_tasks_and_nested_contexts(fake_http):
+    from app.llm.budget import turn_budget, TurnResourceExceeded
+    fake_http.script = [FakeResponse(200, OK_BODY) for _ in range(4)]
+    gateway = OpenRouterGateway(_settings())
+    with turn_budget(30, attempt_limit=2) as resources:
+        gateway.chat(task="routing", messages=[])
+        with turn_budget(20, attempt_limit=100) as nested:
+            assert nested is resources
+            gateway.chat(task="sql", messages=[])
+        with pytest.raises(TurnResourceExceeded):
+            gateway.chat(task="response", messages=[])
+        assert resources.snapshot()["http_attempts"] == 2
+        assert resources.snapshot()["reported_prompt_tokens"] == 6
+    with turn_budget(30, attempt_limit=1) as fresh:
+        gateway.chat(task="response", messages=[])
+        assert fresh.snapshot()["http_attempts"] == 1
+    assert len(fake_http.calls) == 3
+
+
+def test_turn_budget_counts_failed_http_attempts(fake_http):
+    from app.llm.budget import turn_budget, TurnResourceExceeded
+    fake_http.script = [FakeResponse(503), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(openrouter_max_retries=1))
+    with turn_budget(30, attempt_limit=1) as resources:
+        with pytest.raises(TurnResourceExceeded):
+            gateway.chat(task="sql", messages=[])
+        assert resources.snapshot()["http_attempts"] == 1
+        assert resources.snapshot()["successful_http_responses"] == 0
+    assert len(fake_http.calls) == 1
+
+
+def test_reported_token_budget_stops_subsequent_calls(fake_http):
+    from app.llm.budget import turn_budget, TurnResourceExceeded
+    fake_http.script = [FakeResponse(200, OK_BODY)]
+    with turn_budget(30, token_limit=4) as resources:
+        gateway = OpenRouterGateway(_settings())
+        gateway.chat(task="routing", messages=[])
+        with pytest.raises(TurnResourceExceeded):
+            gateway.chat(task="planning", messages=[])
+        snapshot = resources.snapshot()
+        assert snapshot["reported_prompt_tokens"] == 3
+        assert snapshot["reported_completion_tokens"] == 2
+        assert snapshot["blocked_attempts"] == 1
+    assert len(fake_http.calls) == 1
+
+
+def test_parallel_copied_contexts_share_atomic_attempt_counter():
+    from contextvars import copy_context
+    from concurrent.futures import ThreadPoolExecutor
+    from app.llm.budget import turn_budget, claim_turn_attempt, TurnResourceExceeded
+    def work():
+        try:
+            claim_turn_attempt()
+            return True
+        except TurnResourceExceeded:
+            return False
+    with turn_budget(30, attempt_limit=3) as resources:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = [pool.submit(copy_context().run, work) for _ in range(20)]
+            assert sum(f.result() for f in futures) == 3
+        assert resources.snapshot()["http_attempts"] == 3
+        assert resources.snapshot()["blocked_attempts"] == 17
+
+
+def test_missing_provider_usage_is_not_treated_as_complete_accounting(fake_http):
+    from app.llm.budget import turn_budget
+    fake_http.script = [FakeResponse(200, {"choices": OK_BODY["choices"]})]
+    with turn_budget(30) as resources:
+        OpenRouterGateway(_settings()).chat(task="response", messages=[])
+        assert resources.snapshot()["responses_with_missing_usage"] == 1

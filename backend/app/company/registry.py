@@ -52,6 +52,7 @@ class CompanyProfile(BaseModel):
     entity_rules: dict[Identifier, EntityRule] = Field(default_factory=dict)
     legacy_person_entities: dict[str, str] = Field(default_factory=dict)
     metric_entities: dict[str, str] = Field(default_factory=dict)
+    metric_response_templates: dict[str, dict[str, str]] = Field(default_factory=dict)
     status_vocabularies: dict[str, dict]
     synthetic_status_columns: list[str]
     term_table_synonyms: dict[str, list[str]]
@@ -95,6 +96,17 @@ class CompanyProfile(BaseModel):
                 raise ValueError("Metric filters differ from entity metadata")
             if self.metrics[metric].get("assignment_filters", {}) != (rule.related.filters if rule.related else {}):
                 raise ValueError("Metric related filters differ from entity metadata")
+        from string import Formatter
+        for metric, translations in self.metric_response_templates.items():
+            if metric not in self.metrics or not translations:
+                raise ValueError("Response template requires registered metric")
+            for language, template in translations.items():
+                if not language or not template.strip() or len(template) > 500:
+                    raise ValueError("Invalid metric response template")
+                parts = list(Formatter().parse(template))
+                fields = [(name, spec, conversion) for _, name, spec, conversion in parts if name is not None]
+                if fields != [("n", "", None)]:
+                    raise ValueError("Metric response must contain exactly one plain n placeholder")
         if self.column_grants is not None:
             if set(self.column_grants) != set(self.role_table_groups):
                 raise ValueError("Explicit grants must cover exactly configured roles")
@@ -140,7 +152,7 @@ def validate_runtime(profile: CompanyProfile):
     fields = ("definitions", "metrics", "status_vocabularies", "synthetic_status_columns",
               "term_table_synonyms", "role_table_groups", "row_scope", "prompt_rules",
               "catalog_path", "examples_path", "benchmark_path", "business_domains", "industry",
-              "entity_rules", "legacy_person_entities", "metric_entities", "row_policies", "column_grants", "pilot_binding")
+              "entity_rules", "legacy_person_entities", "metric_entities", "metric_response_templates", "row_policies", "column_grants", "pilot_binding")
     if any(getattr(profile, field) != getattr(baseline, field) for field in fields):
         raise ValueError("Profile policy differs from the reviewed security runtime; generic activation is pending")
 

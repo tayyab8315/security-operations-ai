@@ -1,0 +1,11 @@
+# Global turn resource management
+
+A request-local TurnResources object is created alongside the existing cooperative turn deadline. Nested SQL engine and intent-revalidation scopes retain the outer object; copied contexts in parallel hybrid agents share the same lock-protected counters. Each HTTP attempt must atomically claim a turn slot as well as a logical-completion slot. Exhaustion raises TurnResourceExceeded before another provider attempt. Failures count toward the attempt total.
+
+LLM_TURN_HTTP_ATTEMPT_LIMIT=0 and LLM_TURN_REPORTED_TOKEN_LIMIT=0 preserve compatibility by default. Positive attempt limits are enforced across all participating gateway calls in the request. Positive reported-token limits stop subsequent attempts once recorded prompt plus completion tokens reach the threshold. Successful decoded responses contribute provider-reported usage; absent or malformed counts increment missing-usage telemetry rather than being represented as complete accounting. Failed requests may incur provider charges not reported to the gateway.
+
+ChatWorkflow.chat, standalone TextToSQLEngine.ask and standalone document answer_question establish resource scopes. The chat performance metadata includes the turn resource snapshot; SQL verification includes a snapshot at engine exit (not necessarily final when running in parallel). The direct document answer path uses the same cooperative time deadline and resource scope without changing its response shape.
+
+Five regression tests cover nested scopes, multiple tasks, failed attempts, token threshold enforcement, parallel atomic claims, missing usage, and fresh request isolation.
+
+Limits: the token threshold is retrospective, not a hard token or monetary cap. In-flight parallel requests can exceed it; provider usage may omit billed tokens and failed attempts. The HTTP attempt limit counts reservations before transport, not confirmed remote receipt. No cross-process quotas, price estimation, hard cancellation, per-agent reservations or fairness policy are introduced. Nested scopes inherit the outer resource limits and do not increase or reset them. Context propagation through the real deployed graph still requires integration validation; only explicit copied-context concurrency is exercised by the new tests. Keep PR #14 draft pending CI and live acceptance.

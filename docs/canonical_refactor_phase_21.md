@@ -1,0 +1,11 @@
+# Tenant registry and membership foundation
+
+Application database migration 0007_tenant_membership adds tenant_registrations (deployment ID, company ID, reviewed profile version, active flag) and tenant_memberships (deployment ID, user ID, active flag). Foreign keys and a composite primary key prevent orphan grants and duplicate membership. New records default inactive. No business database changes or connection credentials are involved.
+
+With COMPANY_MEMBERSHIP_REQUIRED=true, login and every normal authenticated request require an active registration matching the server-resolved deployment/company/profile version and an active user membership. Existing account activity, role and JWT validation remain mandatory. Missing migration or database errors deny membership. Revoking membership blocks subsequent authenticated requests, even with a previously issued token. Membership does not grant a different role, select an alternate database or activate a profile.
+
+Rollout: apply the application database Alembic migration, provision the exact approved deployment registration and explicitly grant intended user IDs using trusted operator database administration, verify administrator access, then enable the setting. No automatic grants or registration endpoint. Default false preserves existing deployments; enabling before provisioning denies access. Profile version changes require operator review/update of the registration. Use dedicated application databases; shared cross-company records are not isolated by these tables alone.
+
+Four SQLite-backed test functions exercise missing grants, mismatched identity/version, inactive registration/user, revocation, missing registry and authenticated request rechecks. Phase 20 CI #129 had two failing memory tests because their snapshot lookups still used conv-1; assertions now use the actual namespaced thread ID while the legacy isolation test intentionally retains the old ID. Latest CI is required to validate the correction and migration.
+
+Still one approved company per process. Dynamic resource selection, user membership discovery across deployments, tenant-specific roles, resource isolation, operator provisioning UI and concurrent revocation guarantees remain pending. Do not enable shared multi-company production deployment based on this foundation alone.

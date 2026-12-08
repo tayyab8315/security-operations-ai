@@ -9,7 +9,8 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
+from app.llm.task_policy import TaskPolicy, validate_task_policies
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
@@ -91,6 +92,16 @@ class Settings(BaseSettings):
     gemini_fallback_models: str = "gemini-3.5-flash-lite,gemini-3.5-flash,gemini-flash-lite-latest"
     openrouter_fallback_models: str = ""
     llm_model_cooldown_seconds: float = 60.0
+    llm_shared_runtime_enabled: bool = False  # opt-in pending deployment evaluation
+    llm_http_attempt_limit: int = Field(default=8, ge=0, le=100)
+    llm_task_policies: dict[str, TaskPolicy] = Field(default_factory=dict)
+
+    @field_validator("llm_task_policies")
+    @classmethod
+    def check_llm_task_policies(cls, value):
+        return validate_task_policies(value)
+    llm_retry_max_wait_seconds: float = Field(default=8.0, ge=0, le=60)
+    llm_retry_after_cooldown_cap_seconds: float = Field(default=300.0, ge=0, le=3600)
     sql_approved_queries_enabled: bool = False  # legacy setting; production SQL is always generated
     sql_schema_drift_check: bool = False
     sql_schema_detailed_drift_check: bool = False  # optional types/indexes comparison
@@ -103,6 +114,10 @@ class Settings(BaseSettings):
     sql_adaptive_candidates_enabled: bool = True  # generate alternatives only on failure
     sql_fast_response_enabled: bool = True  # verified empty/numeric scalar results
     llm_turn_budget_seconds: float = Field(default=45.0, ge=5, le=300)
+    llm_turn_http_attempt_limit: int = Field(default=0, ge=0, le=1000)
+    llm_turn_reported_token_limit: int = Field(default=0, ge=0, le=10_000_000)
+    # Serialized UTF-8 input bytes, not model tokens. Zero disables enforcement.
+    llm_input_budget_bytes: int = Field(default=0, ge=0, le=50_000_000)
     hybrid_parallel_enabled: bool = True
     sql_symbolic_enabled: bool = True  # supported contracts compile deterministically
     sql_semantic_requirements_enabled: bool = True  # independent intent before SQL generation
@@ -123,6 +138,10 @@ class Settings(BaseSettings):
     gemini_max_tokens: int = 2048
 
     company_profile_path: str = "company_profiles/security_company/profile.json"
+    company_deployment_id: str = Field(default="", pattern=r"^(?:[0-9a-f]{32})?$")
+    company_require_bound_tokens: bool = True
+    company_membership_required: bool = False  # enable only after operator provisioning
+    company_require_scoped_records: bool = False  # legacy records require reviewed migration
     company_pilot_enabled: bool = False  # separate, operator-prepared admin-only deployment
     company_onboarding_ui_enabled: bool = False  # explicit operator opt-in for private drafts
     schema_catalog_path: str = "docs/schema_catalog.json"
@@ -130,10 +149,13 @@ class Settings(BaseSettings):
     benchmark_relationship_suite_enabled: bool = False  # optional FK smoke suite
     benchmark_structural_suite_enabled: bool = False  # separate catalog-derived smoke suite
     semantic_schema_rank_enabled: bool = False  # optional local embedding hints, no hard pruning
+    progressive_schema_selection_enabled: bool = False  # opt-in after live evaluation
+    progressive_schema_top_k: int = Field(default=8, ge=2, le=50)
     semantic_table_registry_enabled: bool = False  # reviewed descriptive hints; admin-only initially
     schema_semantic_enabled: bool = True
     schema_min_semantic_score: float = 0.30
     rag_adaptive_enabled: bool = True
+    rag_evidence_recovery_enabled: bool = False  # opt-in pending live recall evaluation
 
     # --- Phase 4: document RAG + spreadsheet analysis ---
     document_storage_dir: str = "storage/documents"

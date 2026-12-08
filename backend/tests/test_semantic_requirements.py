@@ -123,3 +123,47 @@ def test_unrestricted_entity_count_does_not_inherit_employment_filter():
     assert not semantic_requirement_errors(r,"SELECT COUNT(*) FROM users WHERE role_id=3",catalog)
     assert semantic_requirement_errors(r,"SELECT COUNT(*) FROM users WHERE role_id=3 AND status=1",catalog)
     assert semantic_requirement_errors(r,"SELECT COUNT(*) FROM users WHERE status=1",catalog)
+
+
+def test_generic_root_population_does_not_inherit_subtype_filters():
+    from app.company.entity_rules import EntityRule
+    from app.schema_catalog.service import catalog_from_data
+    catalog = catalog_from_data({"tables": [
+        {"name": "widgets", "primary_key": ["id"], "columns": [
+            {"name": "id"}, {"name": "enabled"}, {"name": "category"}, {"name": "label"}]},
+    ]})
+    rules = {
+        "enabled_widget": EntityRule(description="Enabled widget", table="widgets", key="id",
+                                     filters={"enabled": 1}),
+        "special_widget": EntityRule(description="Special enabled widget", table="widgets", key="id",
+                                     filters={"enabled": 1, "category": 7}),
+    }
+    r = Requirements(outputs=None, simple_metric=None, entity_population="enabled_widget",
+                     percentage_outputs=[], instructions=[])
+    def check(sql, contract=r):
+        return semantic_requirement_errors(contract, sql, catalog, entity_rules=rules)
+    code = "unrequested_population_restriction"
+    good = "SELECT id,label FROM widgets WHERE enabled=1"
+    assert not check(good)
+    assert code in check(good + " AND category=7")
+    assert code in check(good + " AND (category=7 OR category=8)")
+    assert not check(good + " AND label='example'")  # not a known subtype discriminator
+    assert not check("SELECT category,COUNT(*) FROM widgets WHERE enabled=1 GROUP BY category")
+    assert code in check("SELECT category,COUNT(*) FROM widgets WHERE enabled=1 AND category=7 GROUP BY category")
+    assert not check("SELECT COUNT(CASE WHEN category=7 THEN 1 END) FROM widgets WHERE enabled=1")
+    from app.text_to_sql.physical_requirements import PhysicalPredicate
+    explicit = r.model_copy(update={"physical_predicates": [
+        PhysicalPredicate(
+            table="widgets", column="category", operator="eq", value=7)]})
+    assert not check(good + " AND category=7", explicit)
+    assert code in check(good + " AND category=7 AND category>5", explicit)
+
+
+def test_derived_root_population_cannot_hide_subtype_filter():
+    r = Requirements(outputs=None, simple_metric=None, entity_population="active_employee",
+                     percentage_outputs=[], instructions=[])
+    good = ("SELECT d.user_id,d.name FROM (SELECT user_id,name,role_id FROM users "
+            "WHERE status=1) d")
+    assert not errors(r, good)
+    assert "unrequested_population_restriction" in errors(r, good.replace("status=1", "status=1 AND role_id=3"))
+    assert "unrequested_population_restriction" in errors(r, good + " WHERE d.role_id=3")

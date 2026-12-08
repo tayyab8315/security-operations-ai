@@ -14,22 +14,17 @@ from __future__ import annotations
 from sqlalchemy import create_engine, text
 from sqlalchemy.engine import Engine
 
-from app.core.config import get_settings
+from app.database.resources import BusinessPoolRegistry, resolve_business_resource
 
-_engine: Engine | None = None
+_pools = BusinessPoolRegistry(lambda *args, **kwargs: create_engine(*args, **kwargs))
 
 
 def get_business_engine() -> Engine:
-    global _engine
-    if _engine is None:
-        settings = get_settings()
-        _engine = create_engine(
-            settings.business_db_url,
-            pool_pre_ping=True,
-            pool_recycle=1800,
-            future=True,
-        )
-    return _engine
+    return _pools.engine(resolve_business_resource())
+
+
+def close_business_pools():
+    _pools.close()
 
 
 def business_db_health() -> dict:

@@ -23,7 +23,9 @@ _pool = None
 
 
 def thread_id_for(conversation_id: int) -> str:
-    return f"conv-{conversation_id}"
+    from app.company.tenant import resolve_tenant
+    tenant = resolve_tenant()
+    return f"tenant-{tenant.company_id}-{tenant.deployment_id}:conv-{conversation_id}"
 
 
 def _conninfo() -> str:

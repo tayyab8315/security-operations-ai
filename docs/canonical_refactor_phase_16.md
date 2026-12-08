@@ -1,0 +1,9 @@
+# LLM gateway — shared runtime foundation
+
+Opt in with LLM_SHARED_RUNTIME_ENABLED=true (default false). Existing per-task model configuration, provider allowlists, configured failover order, input budgets and cooperative turn deadlines remain unchanged. A process-local thread-safe runtime reuses HTTPX clients across gateway instances, scoped by provider, normalized endpoint and SHA-256 credential fingerprint. Bearer headers are passed per request rather than installed on clients. Pool capacity is bounded to 32 scopes, each with 20 maximum connections, 10 keepalive connections and 30-second idle keepalive expiry. Additional scopes use the existing short-lived client path. FastAPI shutdown closes pooled clients and clears cooldown state.
+
+Model cooldowns now optionally survive individual requests. They are isolated by endpoint and credential fingerprint as well as model. Expired entries are pruned and the registry is bounded to 1024 entries. Concurrent successful responses do not erase newer failures. Cooldowns expire automatically. Existing transient/model-unavailable failure classifications are preserved; authentication/configuration failures still do not trigger alternate-provider failover. Per-attempt timeout is recalculated before pooled requests.
+
+Two offline tests cover cross-instance reuse, cooldown propagation, credential isolation, cleanup, expiration and zero duration. No provider calls are made in those tests.
+
+Limitations: this is process-local, not a distributed or half-open circuit breaker. Shared clients can retain cookies within a credential scope; this is not tenant isolation. Deployment shutdown must drain active requests before pool closure. No hard wall-clock cancellation, Retry-After support, task-specific provider authorization policy, or global attempt-count budget is introduced here. No live latency or accuracy claim is made. Keep PR #14 draft pending release gates.
