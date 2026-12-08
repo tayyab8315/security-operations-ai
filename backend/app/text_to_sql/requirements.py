@@ -722,6 +722,82 @@ def _unrequested_scalar_population_filter(requirements, root, scopes, rules, obl
     return False
 
 
+
+def _unrequested_root_population_filter(requirements, root, scopes, rules, populations):
+    """Detect additional subtype predicates in an explicit root population.
+
+    Cover an unambiguous physical root, including grouping, and a simple
+    single-source projection chain. Do not confuse conditions inside a
+    conditional measure or a related subquery with root-wide restrictions.
+    Discriminator columns come only from approved sibling entity rules.
+    General arbitrary filters and ambiguous multi-source lineage still need
+    independent review; this is not a proof of SQL equivalence.
+    """
+    from app.text_to_sql.grain import projection_origin
+    from app.text_to_sql.physical_requirements import _matches_predicate
+
+    chain = []
+    scope = root
+    seen = set()
+    while id(scope) not in seen:
+        seen.add(id(scope))
+        if len(scope.selected_sources) != 1 or scope.expression.args.get("joins"):
+            return False
+        alias, (_, source) = next(iter(scope.selected_sources.items()))
+        chain.append((scope, alias))
+        if isinstance(source, exp.Table):
+            table = source.name.lower()
+            break
+        if not isinstance(source, Scope) or not isinstance(source.expression, exp.Select):
+            return False
+        # Only follow direct projected columns, not calculated identities,
+        # unions, row limits, or derived aggregate populations.
+        query = source.expression
+        if any(query.args.get(k) for k in ("group", "having", "distinct", "limit", "offset", "qualify")):
+            return False
+        if not all(isinstance(x.this if isinstance(x, exp.Alias) else x, exp.Column)
+                   for x in query.selects):
+            return False
+        scope = source
+    else:
+        return False
+
+    for name, _ in populations:
+        rule = rules[name]
+        if rule.table != table or rule.related is not None:
+            continue
+        discriminators = {col for other in rules.values()
+                          if other.table == table and other.key == rule.key
+                          for col in other.filters} - set(rule.filters)
+        explicit = [item for item in requirements.physical_predicates if item.table == table]
+        for owner, alias in chain:
+            for predicate in _where(owner):
+                # A nested SELECT's columns belong to another population.
+                columns = local_nodes(predicate, owner, exp.Column)
+                origins = [(column, projection_origin(column, owner)) for column in columns
+                           if column.table.lower() == alias]
+                affected = [(column, origin) for column, origin in origins
+                            if origin is not None and origin[0] == table and origin[1] in discriminators]
+                if not affected:
+                    continue
+                # A typed condition must account for the complete predicate,
+                # not merely share its column. In particular, NOT NULL does
+                # not authorize an equality or range narrowing.
+                if len(columns) != 1 or len(affected) != 1:
+                    return True
+                column, origin = affected[0]
+                normalized = predicate.copy()
+                for col in normalized.find_all(exp.Column):
+                    col.set("this", exp.to_identifier(origin[1]))
+                    col.set("table", exp.to_identifier(alias))
+                if not any(item.column == origin[1]
+                           and (item.operator != "not_null" or isinstance(normalized, exp.Not))
+                           and _matches_predicate(normalized, alias, item)
+                           for item in explicit):
+                    return True
+    return False
+
+
 def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None):
     if requirements is None:
         return []
@@ -741,7 +817,8 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
             return ["semantic_shape_unproved"]
         projections = tree.expressions
         errors = physical_errors(requirements, root, scopes, catalog)
-        if _unrequested_scalar_population_filter(requirements,root,scopes,rules,obligations,populations):
+        if (_unrequested_scalar_population_filter(requirements,root,scopes,rules,obligations,populations)
+                or _unrequested_root_population_filter(requirements,root,scopes,rules,populations)):
             errors.append("unrequested_population_restriction")
         expected = projection_count(requirements)
         if expected is not None and len(projections) != expected:
