@@ -294,8 +294,32 @@ class TextToSQLEngine:
     def ask(self, question: str, **kwargs) -> QueryOutcome:
         started = perf_counter()
         self._stage_ms = {}
+        self._llm_calls = 0
+        self._prompt_tokens = 0
+        self._completion_tokens = 0
+        self._model_used = None
+        self._task_usage = {}
         with turn_budget(self.settings.llm_turn_budget_seconds):
             outcome = self._ask(question, **kwargs)
+            prior = outcome.verification.pop("_revalidation_source_sha256", None)
+            if prior is not None:
+                # A dispute is only a trigger, never a source of replacement
+                # requirements. Restart from the original authorized inputs.
+                first_attempts = outcome.attempts
+                try:
+                    remaining_seconds()
+                except TurnBudgetExceeded:
+                    outcome.verification["intent_revalidation"] = "budget_exhausted"
+                else:
+                    outcome = self._ask(question, _prior_contract_sha256=prior, **kwargs)
+                    # Never retry the intent a second time in the same turn.
+                    outcome.verification.pop("_revalidation_source_sha256", None)
+                    outcome.verification.setdefault("intent_revalidation",
+                        "replanned" if outcome.status == "ok" else "replan_not_accepted")
+                    outcome.verification.setdefault("previous_contract_sha256", prior)
+                    outcome.verification["initial_plan_attempts"] = first_attempts
+                    outcome.attempts += first_attempts
+                    outcome.verification["attempts"] = outcome.attempts
         outcome.verification["engine_elapsed_ms"] = round((perf_counter()-started)*1000)
         outcome.verification["engine_stage_ms"] = dict(self._stage_ms)
         outcome.verification["engine_unattributed_ms"] = max(0, outcome.verification["engine_elapsed_ms"] - sum(self._stage_ms.values()))
@@ -320,12 +344,10 @@ class TextToSQLEngine:
         conversation_context: dict | None = None,
         reference_context: dict | None = None,
         canonical_intent: dict | None = None,
+        _prior_contract_sha256: str | None = None,
     ) -> QueryOutcome:
-        self._llm_calls = 0
-        self._prompt_tokens = 0
-        self._completion_tokens = 0
+        # A new plan must not inherit the prior SQL candidate's model label.
         self._model_used = None
-        self._task_usage = {}
         outcome = QueryOutcome(status="error", question=question)
         original_question = original_question or question
         # The direct query API has its own request boundary. Chat supplies
@@ -378,7 +400,8 @@ class TextToSQLEngine:
         requirement_status = "disabled"
         extraction_codes = []
         compact_metric = None
-        if (getattr(self.settings,"adaptive_execution_enabled",False) and symbolic_enabled
+        if (_prior_contract_sha256 is None
+                and getattr(self.settings,"adaptive_execution_enabled",False) and symbolic_enabled
                 and getattr(self.settings,"sql_semantic_requirements_enabled",True)):
             proposal=eligible_metric(DataIntent.model_validate(data_intent or {}),context,metadata)
             if proposal is not None:
@@ -399,7 +422,7 @@ class TextToSQLEngine:
                     # Invalid or nonmatching confirmation falls back to full planning.
                     extraction_codes=list(exc.codes)
         joint = None
-        if (compact_metric is None and intent_metric is None
+        if (_prior_contract_sha256 is None and compact_metric is None and intent_metric is None
                 and getattr(self.settings,"adaptive_execution_enabled",False)
                 and getattr(self.settings,"sql_joint_planning_enabled",False)
                 and getattr(self.settings,"sql_semantic_requirements_enabled",True)
@@ -419,11 +442,17 @@ class TextToSQLEngine:
                 extraction_codes=list(exc.codes)
         if compact_metric is None and joint is None and getattr(self.settings, "sql_semantic_requirements_enabled", True):
             try:
+                extraction_messages = requirement_messages(question, original_question=original_question,
+                    previous_questions=previous_questions or [], previous_clarification=previous_clarification,
+                    definitions=all_definitions, conversation_context=conversation_context, authorized_catalog=metadata)
+                if _prior_contract_sha256 is not None:
+                    from app.text_to_sql.intent_revalidation import candidate_blind_messages
+                    extraction_messages = candidate_blind_messages(extraction_messages, reference_context)
                 extracted = decide(call=lambda prompt: self._call_llm(prompt, task="planning"),
-                    messages=requirement_messages(question, original_question=original_question,
-                        previous_questions=previous_questions or [], previous_clarification=previous_clarification,
-                        definitions=all_definitions, conversation_context=conversation_context, authorized_catalog=metadata),
-                    model=GenericRequirements, stage="semantic_requirements", check=lambda value: check_registered_requirements(Requirements.model_validate(value.model_dump()), authorized_catalog=metadata))
+                    messages=extraction_messages,
+                    model=GenericRequirements,
+                    stage="intent_revalidation" if _prior_contract_sha256 is not None else "semantic_requirements",
+                    check=lambda value: check_registered_requirements(Requirements.model_validate(value.model_dump()), authorized_catalog=metadata))
                 requirements = Requirements.model_validate(extracted.value.model_dump())
                 requirement_status = "repaired" if extracted.repaired else "extracted"
             except DecisionFailure as exc:
@@ -447,6 +476,15 @@ class TextToSQLEngine:
         requirement_payload = generic_payload(requirements)
         from app.workflows.intent_contract import digest
         initial_requirements_digest = digest(requirement_payload) if requirement_payload is not None else None
+        if _prior_contract_sha256 is not None:
+            if initial_requirements_digest is None or initial_requirements_digest == _prior_contract_sha256:
+                outcome.error = "Independent revalidation did not establish a different intent; query not executed."
+                outcome.verification = {"failure_stage": "intent_contract",
+                    "failure_codes": ["intent_contract_revision_requested"],
+                    "intent_revalidation": "unchanged_or_missing",
+                    "previous_contract_sha256": _prior_contract_sha256}
+                return outcome
+            requirement_status = "independently_revalidated"
         stage_started = perf_counter()
 
         def select_schema(messages):
@@ -589,6 +627,7 @@ class TextToSQLEngine:
         avoided_review_calls = 0
         seen_candidates = set()
         duplicate_candidate_stopped = False
+        execution_attempted = False
         for attempt in range(MAX_CORRECTIONS + 1):
             if diagnostic is not None:
                 diagnostic.update(stage=failure_stage, codes=list(failure_codes))
@@ -805,7 +844,9 @@ class TextToSQLEngine:
                          "Accept equivalent conditional aggregates and aliases; reject uncertainty. "
                          "AVG(column) already ignores NULL values in MariaDB. Do not demand an explicit IS NOT NULL in the average's input solely for that behavior. "
                          "A count of a related population is not a count of the grouping dimension. Distinguish projected measures from calculations only used in a filter. "
-                         'Return JSON {"accepted": true or false, "reason": "short explanation"}.'},
+                         "If the business contract itself misrepresents the original intent, reject and set requirements_conflict=true; "
+                         "do not propose revised requirements or correction_reason. Otherwise omit requirements_conflict. "
+                         'Return JSON {"accepted": true or false, "reason": "short explanation", "requirements_conflict": false}.'},
                         {"role": "user", "content": json.dumps({"question": question, "sql": sql,
                           "schema": schema_text, "definitions": definitions, **context,
                           "reference_context": reference_context or {},
@@ -843,6 +884,15 @@ class TextToSQLEngine:
                     break
                 if diagnostic is not None:
                     diagnostic["review_reason"] = _sanitize_error(str(review.get("reason","")))
+                if (review.get("requirements_conflict") or review.get("revised_requirements") is not None
+                        or review.get("correction_reason") is not None):
+                    failure_stage = "intent_contract"
+                    failure_codes = ["intent_contract_revision_requested"]
+                    outcome.error = "Independent review disputed the established intent; query not executed."
+                    if (_prior_contract_sha256 is None and initial_requirements_digest is not None
+                            and not execution_attempted):
+                        outcome.verification["_revalidation_source_sha256"] = initial_requirements_digest
+                    break
                 if not accepted:
                     failure_codes = list(dict.fromkeys(failure_codes + ["independent_review_rejected"]))
                     correction = "Independent SQL review rejected candidate: " + _sanitize_error(str(review.get("reason", "")))
@@ -850,11 +900,6 @@ class TextToSQLEngine:
                     # relax the contract. Keep the actual obligations.
                     pending = []
                     continue
-                if (review.get("requirements_conflict") or review.get("revised_requirements") is not None
-                        or review.get("correction_reason") is not None):
-                    failure_codes = ["intent_contract_revision_requested"]
-                    outcome.error = "Independent review disputed the established intent; query not executed."
-                    break
                 review_status = "model_accepted"
             # Bind the execution to the original extracted obligations, not to
             # a reviewer-provided replacement or mutated planning state.
@@ -868,6 +913,7 @@ class TextToSQLEngine:
             stage_started = perf_counter()
             try:
                 remaining = remaining_seconds()
+                execution_attempted = True
                 if remaining is not None and remaining < 10:
                     result = execute_sql(sql, timeout_ms=max(1, int(remaining*1000)))
                 else:
@@ -911,7 +957,10 @@ class TextToSQLEngine:
                 final_digest=digest(requirement_payload)
                 semantic_contract={"version":1,"initial_sha256":initial_requirements_digest,
                     "sha256":final_digest,"reconciled":initial_requirements_digest!=final_digest,
-                    "confirmed_metric":locked_metric}
+                    "confirmed_metric":locked_metric,
+                    "revision":2 if _prior_contract_sha256 is not None else 1}
+                if _prior_contract_sha256 is not None:
+                    semantic_contract["previous_sha256"] = _prior_contract_sha256
                 profile=get_company_profile()
                 if locked_metric and locked_metric in profile.metric_entities:
                     semantic_contract["metric_entity"]=profile.metric_entities[locked_metric]
