@@ -50,3 +50,41 @@ def test_filtered_measure_lookup_requires_governing_predicate():
     assert not errors(sql.replace("SUM(b.balance_days)", "SUM(CASE WHEN t.leave_type_id IS NOT NULL THEN b.balance_days ELSE 0 END)"))
     assert not errors(sql.replace("LEFT JOIN leave_types", "JOIN leave_types"))
     assert not errors(sql.replace(" GROUP BY", " WHERE t.leave_type_id IS NOT NULL GROUP BY"))
+
+
+def test_result_integrity_rejects_invalid_envelopes_and_count_values():
+    from app.text_to_sql.result_integrity import result_integrity_errors
+    from sqlglot import parse_one
+    tree = parse_one("SELECT COUNT(*) AS n FROM users", read="mysql")
+    def check(rows, columns=["n"], row_count=1, truncated=False):
+        return result_integrity_errors(ExecutionResult(rows=rows, columns=columns,
+            row_count=row_count, truncated=truncated), tree)
+    assert not check([{"n":0}])
+    assert "result_row_count_mismatch" in check([{"n":0}], row_count=2)
+    assert "result_row_shape_mismatch" in check([{"wrong":0}])
+    assert "result_columns_duplicate" in check([{"n":0,"N":0}], columns=["n","N"])
+    assert "result_sql_alias_mismatch" in check([{"wrong":0}], columns=["wrong"])
+    assert "result_projection_count_mismatch" in check([{"n":0,"extra":1}], columns=["n","extra"])
+    assert "result_truncation_flag_invalid" in check([{"n":0}], truncated=1)
+    for value in (-1, 1.5, None, True, "2"):
+        assert "result_count_domain_invalid" in check([{"n":value}])
+    assert "result_value_invalid" in check([{"n":float("nan")}])
+
+
+def test_result_integrity_preserves_sql_null_and_signed_noncount_measures():
+    from app.text_to_sql.result_integrity import result_integrity_errors
+    from sqlglot import parse_one
+    tree = parse_one("SELECT SUM(amount) AS total FROM widgets", read="mysql")
+    for value in (None, -5.25, 0):
+        assert not result_integrity_errors(ExecutionResult(rows=[{"total":value}],
+            columns=["total"], row_count=1), tree)
+
+
+def test_engine_does_not_verify_malformed_result_even_when_plan_alias_matches():
+    engine = TextToSQLEngine.__new__(TextToSQLEngine)
+    plan = QueryPlan(intent="count", expected_columns=["n"])
+    result = ExecutionResult(rows=[{"n":None}], columns=["n"], row_count=1)
+    verdict = engine._verify(plan, "SELECT COUNT(*) AS n FROM users", result)
+    assert verdict["verified"] is False
+    assert verdict["result_integrity"] == "failed"
+    assert "result_count_domain_invalid" in verdict["result_integrity_codes"]
