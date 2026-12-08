@@ -1,4 +1,5 @@
-// Adapted directly from clone2/static/sentinel/app.js. Backend stays unchanged.
+import { responseStatus } from './response-status.js';
+// Workspace controller; response statuses come from backend evidence metadata.
 export function mountSentinel(host,{api,user,company,onView,onLogout}){
 const $ = (s,root=host)=>root.querySelector(s);
 const escape = v => String(v ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -20,7 +21,7 @@ for(const domain of domains){
  prompts.push({category:label,icon:'database',title:`Explore ${label}`,description:domain.description,question:`How many records are in ${domain.table}?`});
 }
 if($('#prompt-count'))$('#prompt-count').textContent=String(prompts.length);
-const prefsKey='completing-flow.preferences.v2.'+company.id+'.'+user.id;
+const prefsKey='completing-flow.preferences.v3.'+company.id+'.'+(user.tenant?.deployment_id||'legacy')+'.'+user.id;
 const lifecycle=new AbortController();
 const signal=lifecycle.signal;
 let disposed=false, loadingHistory=false, opening=false, openVersion=0, historyVersion=0;
@@ -29,7 +30,7 @@ try{const p=JSON.parse(localStorage.getItem(prefsKey)||'null');if(p){preferences
 document.documentElement.dataset.theme=preferences.theme;
 $('#profile-name').textContent=user.email;
 $('#profile-role').textContent=user.role;
-$('#brand-title').textContent='Completing Flow.';
+$('#brand-title').textContent=company.name;
 $('#profile-name').title=user.email;
 $('.model-chip').firstChild.textContent='';
 $('.profile .avatar').textContent=user.email.slice(0,2).toUpperCase();
@@ -55,12 +56,11 @@ async function openChat(id){
   if(pending||disposed||loadingHistory)return; const c=chats.find(x=>x.id===id);if(!c)return;
   const version=++openVersion;activeId=id;setView('chat');if(!c.conversationId){opening=false;syncComposer();return;}opening=true;syncComposer();
   try{const result=await api.conversationMessages(c.conversationId);if(disposed||version!==openVersion)return;
-    c.messages=result.messages.map(m=>({id:'h-'+m.id,role:m.role,time:Date.parse(m.created_at)||Date.now(),text:m.text,response:m.role==='assistant'?{answer:m.text,route:m.route,status:routeStatus(m.route),sql:user.role==='admin'?m.sql:null}:undefined}));
+    c.messages=result.messages.map(m=>({id:'h-'+m.id,role:m.role,time:Date.parse(m.created_at)||Date.now(),text:m.text,response:m.role==='assistant'?{answer:m.text,route:m.route,status:responseStatus({route:m.route},true),sql:user.role==='admin'?m.sql:null}:undefined}));
     if(activeId===id&&view==='chat')renderMessages();
   }catch(e){if(version===openVersion){activeId=null;setView('chat');handleError(e);}}finally{if(version===openVersion){opening=false;if(!disposed)syncComposer();}}
 }
-function routeStatus(route){return route==='technical_error'?'error':route==='clarification'?'clarification_required':route==='out_of_scope'?'out_of_scope':route==='unsafe_request'?'unsafe_request':'ok';}
-function normalizeFlowResult(raw){const rows=Array.isArray(raw.data)?raw.data:[];return {status:routeStatus(raw.route),answer:raw.answer,sql:user.role==='admin'?raw.sql:null,columns:rows.length?Object.keys(rows[0]):[],rows,route:raw.route,resolved_question:raw.resolved_question,documents:{sources:(raw.citations||[]).map(c=>({filename:[c.document_title,c.section,c.page!=null?'Page '+c.page:null].filter(Boolean).join(' · ')}))},debug:{routing:raw.verification,step_outputs:user.role==='admin'&&raw.query_details?[{node:'query_details',output:raw.query_details}]:[]}};}
+function normalizeFlowResult(raw){const status=responseStatus(raw);const rows=Array.isArray(raw.data)&&['verified','partial'].includes(status)?raw.data:[];return {status,answer:raw.answer,sql:user.role==='admin'&&['verified','partial'].includes(status)?raw.sql:null,columns:rows.length?Object.keys(rows[0]):[],rows,route:raw.route,resolved_question:raw.resolved_question,documents:{sources:(!['error','unavailable','knowledge_not_found'].includes(status)?raw.citations||[]:[]).map(c=>({filename:[c.document_title,c.section,c.page!=null?'Page '+c.page:null].filter(Boolean).join(' · ')}))},debug:user.role==='admin'?{routing:raw.verification,step_outputs:raw.query_details?[{node:'query_details',output:raw.query_details}]:[]}:null};}
 const current=()=>chats.find(c=>c.id===activeId);
 function card(p,i){return `<button class="prompt-card" data-prompt="${i}"><div class="card-top"><span class="card-icon">${icon(p.icon)}</span><span class="arrow">&#8599;</span></div><strong>${escape(p.title)}</strong><p>${escape(p.description)}</p></button>`;}
 $('#prompt-cards').innerHTML=prompts.slice(0,3).map(card).join('');
@@ -76,7 +76,7 @@ function setView(next){if(disposed)return;
   if(view==='library')renderLibrary();if(view==='data')renderData();if(view==='chat')renderMessages();renderHistory();
 }
 function newChat(){if(pending){toast('Wait for the current question to finish.');return;}++openVersion;opening=false;activeId=null;$('#question').value='';syncComposer();setView('chat');$('#question').focus();}
-const statusNames={partial:'Partial response',routed:'Resolved question',unavailable:'Data unavailable',ok:'Response ready',clarification_required:'Clarification needed',knowledge_not_found:'Knowledge unavailable',out_of_scope:'Outside data scope',unsafe_request:'Request blocked',error:'Request failed'};
+const statusNames={verified:'Evidence checks passed',historical:'Saved response',partial:'Partial response',routed:'Resolved question',unavailable:'Data unavailable',ok:'Response ready',clarification_required:'Clarification needed',knowledge_not_found:'Knowledge unavailable',out_of_scope:'Outside data scope',unsafe_request:'Request blocked',error:'Request failed'};
 const valueText=v=>v==null?'\u2014':typeof v==='object'?JSON.stringify(v):String(v);
 
 function documentEvidence(data) {
