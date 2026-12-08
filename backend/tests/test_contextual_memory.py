@@ -103,7 +103,7 @@ def test_pending_clarification_preserves_original_operation(monkeypatch):
     assert pending["resolved_question"]=="Count open shifts"
     assert e.calls[-1][1]["conversation_context"]["pending_clarification"]==pending
     assert e.calls[-1][1]["previous_clarification"]=="Which definition of open shifts?"
-    snapshot=fresh.graph().get_state({"configurable":{"thread_id":"conv-1"}}).values
+    snapshot=fresh.graph().get_state({"configurable":{"thread_id":graph.thread_id_for(1)}}).values
     assert snapshot["pending_clarification"]=={}
     assert len(snapshot["messages"])==4
 
@@ -127,7 +127,7 @@ def test_history_is_bounded_with_native_remove_messages(monkeypatch):
     w,g,e=workflow(monkeypatch,[db("Count records") for _ in range(11)])
     for n in range(11):
         turn(w,"Count records "+str(n))
-    state=w.graph().get_state({"configurable":{"thread_id":"conv-1"}}).values
+    state=w.graph().get_state({"configurable":{"thread_id":graph.thread_id_for(1)}}).values
     assert len(state["messages"])==MAX_MESSAGES
     assert prompt_context(state)["recent_messages"][0]["text"]=="Count records 3"
 
