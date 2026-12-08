@@ -39,7 +39,8 @@ import httpx
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError, NotConfiguredError
-from app.llm.budget import bounded_timeout, remaining_seconds, check_retry_delay
+from app.llm.budget import bounded_timeout, remaining_seconds
+from app.llm.retry_policy import AttemptBudget, retry_after_seconds, retry_delay
 from app.core.logging import get_logger
 
 log = get_logger("llm.gateway")
@@ -54,6 +55,10 @@ class _ModelUnavailableError(AppError):
 
 class _TransientError(AppError):
     """Retryable provider failure (HTTP 429 / 5xx / transport / timeout)."""
+
+    def __init__(self, message, *, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
 
 
 @dataclass
@@ -211,6 +216,7 @@ class OpenRouterGateway:
         max_tokens: int | None,
         tools: list[dict] | None = None,
         model: str | None = None,
+        attempts: AttemptBudget | None = None,
     ) -> dict:
         """One provider's bounded-retry call sequence (shared call path).
 
@@ -235,9 +241,11 @@ class OpenRouterGateway:
         url = f"{endpoint.base_url.rstrip('/')}/chat/completions"
         self._sanitize_no_proxy()
         last_exc: Exception | None = None
-        for attempt in range(endpoint.max_retries + 1):
+        attempts = attempts if attempts is not None else AttemptBudget(self.settings.llm_http_attempt_limit)
+        for attempt in range(max(0, endpoint.max_retries) + 1):
             started = time.perf_counter()
             try:
+                attempts.claim()
                 timeout = bounded_timeout(endpoint.timeout_seconds)
                 pooled = (self._runtime.client(self._runtime.scope(provider, endpoint.base_url, endpoint.api_key))
                           if self._runtime is not None else None)
@@ -253,7 +261,8 @@ class OpenRouterGateway:
                 remaining_seconds()
                 if resp.status_code == 429 or resp.status_code >= 500:
                     raise _TransientError(
-                        f"{provider} transient error: HTTP {resp.status_code}"
+                        f"{provider} transient error: HTTP {resp.status_code}",
+                        retry_after=retry_after_seconds(getattr(resp, "headers", None)),
                     )
                 if resp.status_code == 404:
                     raise _ModelUnavailableError(f"{provider} model unavailable: HTTP 404")
@@ -271,9 +280,12 @@ class OpenRouterGateway:
                 return body
             except _TransientError as exc:
                 last_exc = exc
-                if attempt < endpoint.max_retries:
-                    check_retry_delay(2**attempt)
-                    time.sleep(2**attempt)
+                if attempt >= endpoint.max_retries or not attempts.available():
+                    break
+                delay = retry_delay(attempt, exc.retry_after, max_wait=self.settings.llm_retry_max_wait_seconds)
+                if delay is None:
+                    break
+                time.sleep(delay)
             except httpx.HTTPError as exc:
                 log.warning("llm_transport_failure task=%s provider=%s model=%s attempt=%d error=%s elapsed_ms=%d",
                             task, provider, payload["model"], attempt+1, type(exc).__name__,
@@ -281,9 +293,12 @@ class OpenRouterGateway:
                 last_exc = _TransientError(
                     f"{provider} transport error: {type(exc).__name__}"
                 )
-                if attempt < endpoint.max_retries:
-                    check_retry_delay(2**attempt)
-                    time.sleep(2**attempt)
+                if attempt >= endpoint.max_retries or not attempts.available():
+                    break
+                delay = retry_delay(attempt, None, max_wait=self.settings.llm_retry_max_wait_seconds)
+                if delay is None:
+                    break
+                time.sleep(delay)
         assert last_exc is not None
         raise last_exc
 
@@ -318,6 +333,7 @@ class OpenRouterGateway:
                  task, measured.message_bytes, measured.tool_bytes)
         in_order = self._require_configured()
         last_failure: AppError | None = None
+        attempts = AttemptBudget(self.settings.llm_http_attempt_limit)
         for provider in in_order:
             primary = self.settings.model_for_provider(provider, task)
             raw = (self.settings.gemini_fallback_models if provider == "gemini"
@@ -325,6 +341,9 @@ class OpenRouterGateway:
             models = list(dict.fromkeys([primary] + [m.strip() for m in raw.split(",") if m.strip()]))[:4]
             for model in models:
                 remaining_seconds()
+                if not attempts.available():
+                    from app.llm.retry_policy import AttemptBudgetExceeded
+                    raise AttemptBudgetExceeded()
                 key = (provider, model)
                 endpoint = self._endpoint(provider)
                 shared_key = ((*self._runtime.scope(provider, endpoint.base_url, endpoint.api_key), model)
@@ -337,7 +356,8 @@ class OpenRouterGateway:
                 try:
                     body = self._call_provider(provider, task=task, messages=messages,
                         structured=structured, temperature=temperature, max_tokens=max_tokens,
-                        tools=tools, model=model)
+                        tools=tools, model=model, attempts=attempts)
+                    body["usage"]["http_attempts"] = attempts.used
                     self._cooldowns.pop(key, None)
                     # Shared cooldowns expire naturally. A concurrent success
                     # must not erase a newer failure recorded by another call.
@@ -346,10 +366,13 @@ class OpenRouterGateway:
                     return body
                 except (_TransientError, _ModelUnavailableError) as exc:
                     last_failure = exc
+                    hint = getattr(exc, "retry_after", None)
+                    cooldown = max(0, self.settings.llm_model_cooldown_seconds,
+                        min(hint or 0, self.settings.llm_retry_after_cooldown_cap_seconds))
                     if self._runtime is not None:
-                        self._runtime.failed(shared_key, self.settings.llm_model_cooldown_seconds)
+                        self._runtime.failed(shared_key, cooldown)
                     else:
-                        self._cooldowns[key] = time.monotonic() + max(0, self.settings.llm_model_cooldown_seconds)
+                        self._cooldowns[key] = time.monotonic() + cooldown
                     log.warning("LLM model unavailable: %s/%s", provider, model)
         if last_failure is not None:
             raise last_failure
