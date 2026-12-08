@@ -44,7 +44,7 @@ from app.text_to_sql.schema_selection import (
 from app.text_to_sql.plan import PlanAndSQL, QueryPlan
 from app.text_to_sql.symbolic import compile_contract, compile_confirmed_metric
 from app.text_to_sql.requirements import (
-    GenericRequirements, Requirements, generic_payload, requirement_messages, semantic_requirement_errors, check_registered_requirements, projection_count as required_projection_count, validate_reviewed_repair,
+    GenericRequirements, Requirements, generic_payload, requirement_messages, semantic_requirement_errors, check_registered_requirements, projection_count as required_projection_count,
 )
 from app.text_to_sql.validator import validate_sql
 from app.text_to_sql.retry_policy import review_candidate, review_fingerprint, should_reselect, required_physical_tables
@@ -434,11 +434,15 @@ class TextToSQLEngine:
                     outcome.usage = {"llm_calls": self._llm_calls, "prompt_tokens": self._prompt_tokens,
                                      "completion_tokens": self._completion_tokens}
                     return outcome
-                # A malformed interpreter response is not a proven SQL
-                # defect. A complete, independently reviewed replacement
-                # contract is REQUIRED before any execution.
-                requirement_status = "invalid_output_review_pending"
-                extraction_codes = list(exc.codes)
+                # Never generate candidate SQL to repair missing user intent.
+                # Structured extraction already had its bounded format repair.
+                outcome.error = "Could not establish the requested semantic requirements; query not executed."
+                outcome.verification = {"failure_stage": "intent_contract",
+                                        "failure_codes": list(dict.fromkeys(["requirements_not_established", *exc.codes])),
+                                        "attempts": exc.attempts, "semantic_requirements": "invalid"}
+                outcome.usage = {"llm_calls": self._llm_calls, "prompt_tokens": self._prompt_tokens,
+                                 "completion_tokens": self._completion_tokens}
+                return outcome
         self._stage("requirements", stage_started)
         requirement_payload = generic_payload(requirements)
         from app.workflows.intent_contract import digest
@@ -456,8 +460,6 @@ class TextToSQLEngine:
                             intent_metric is not None and intent_metric != candidate.simple_metric
                         ):
                             candidate.simple_metric = None
-                    elif requirement_status == "invalid_output_review_pending":
-                        candidate.simple_metric = None
                     elif intent_metric and candidate.simple_metric != intent_metric:
                         candidate.simple_metric = None
                     if candidate.simple_metric and set(candidate.tables) != set(METRICS[candidate.simple_metric]["required_tables"]):
@@ -581,8 +583,6 @@ class TextToSQLEngine:
                 planning_hint = ""
         pending = []
         diagnostic = None
-        conflict_reviews = set()
-        independent_repair_used = False
         rejected_reviews = {}
         schema_reselected = False
         retry_trace = []
@@ -732,25 +732,15 @@ class TextToSQLEngine:
             obligation_errors = semantic_requirement_errors(requirements, sql, self.catalog)
             if projection_count is not None and len(sqlglot.parse_one(sql, read="mysql").selects) != projection_count:
                 obligation_errors = list(dict.fromkeys(obligation_errors+["explicit_projection_mismatch"]))
-            if requirement_status == "invalid_output_review_pending":
-                obligation_errors = list(dict.fromkeys(obligation_errors+["requirements_not_established"]))
-            if "unrequested_population_restriction" in obligation_errors:
-                # Do not revise the established contract to accommodate a
-                # candidate that narrows a proven scalar population.
-                failure_codes = obligation_errors
-                correction = "Remove unrequested population restrictions; preserve the established entity and explicit filters."
-                pending = []
-                continue
             if obligation_errors:
+                # The extracted contract is authoritative for this attempt.
+                # A candidate cannot be used as evidence to revise its own obligations.
                 failure_codes = obligation_errors
                 correction = ("Independent requirements not proven: " + "; ".join(obligation_errors)
-                              + ". Check entity IDs, correct output indices, FK identity, count scope, "
-                                "population eligibility, correlation and arithmetic. Do not repeat rejected SQL.")
-                conflict_key = (sql, json.dumps(requirement_payload, sort_keys=True))
-                if conflict_key in conflict_reviews or len(conflict_reviews) >= 2 or requirement_status == "disabled":
-                    continue
-                # Defer ONLY advisory-contract disagreement to the existing
-                # reviewer. Hard rules and authorization below still run.
+                              + ". Preserve the original entity, population, filters, output fields and grain. "
+                                "Produce a different SQL formulation that proves the fixed contract.")
+                pending = []
+                continue
             from app.text_to_sql.correctness import synthetic_status_errors
             rule_errors = (semantic_count_errors(locked_metric, sql)
                            + synthetic_status_errors(sql, SYNTHETIC_STATUS_COLUMNS)
@@ -778,28 +768,6 @@ class TextToSQLEngine:
 
             review_status = "not_requested"
             failure_stage = "semantic_review"
-            review_context = ""
-            if obligation_errors:
-                conflict_reviews.add(conflict_key)
-                review_context = (
-                    "\nThe deterministic requirement checker could not prove these advisory obligations: "
-                    + json.dumps(obligation_errors)
-                    + ". Distinguish incorrect SQL from incorrectly extracted requirements. "
-                    "If SQL is wrong or uncertain, reject it, with an actionable reason. "
-                    "If SQL fully answers the ORIGINAL question but the advisory contract is wrong or missing, "
-                    "return accepted=true, requirements_conflict=true, correction_reason (specific explanation), "
-                    "and revised_requirements as a COMPLETE replacement contract. "
-                    "Preserve independently correct obligations, explicit output fields and all original user constraints. "
-                    "Do not drop genuine entity eligibility, date, existence, distinctness or percentage requirements to force success. "
-                    "Use null simple_metric unless the confirmed metric is locked. "
-                    "For non-entity measurements, use instructions rather than invent an entity ID. "
-                    "Correct the specific failed obligations: select the actual counted entity, distinguish conditional and plain counts, "
-                    "and do not assign a projection index to an intermediate calculation. If a self-join role or derived calculation cannot be represented, "
-                    "retain the exact intent in instructions instead of inventing an unsupported typed obligation. "
-                    "Never remove an independently proven obligation. "
-                    "The replacement will be checked again; if unprovable, the query will not execute. "
-                    "Replacement JSON schema: " + json.dumps(GenericRequirements.model_json_schema(),ensure_ascii=False)
-                )
             compiler_confirmed = (compact_metric is not None and locked_metric==compact_metric
                 and strategy=="symbolic" and symbolic_candidate is not None
                 and sql==symbolic_candidate.sql and not obligation_errors and not rule_errors)
@@ -824,7 +792,7 @@ class TextToSQLEngine:
                          "Explicitly check output projections: every requested field in requested order, no extra fields. "
                           "Check all required entity predicates in the scope where they actually affect results, "
                          "including each existence test and aggregate. Compare requested root population and zero/NULL defaults. "
-                         "Audit each independent requirement against actual SQL; the list is advisory, original question wins. "
+                         "Audit each independent requirement against actual SQL and original user intent. Reject a contract or SQL disagreement; never revise the contract in SQL review. "
                          "A percentage is 100 times the fraction; distinguish output fields from calculation instructions. "
                           "For an entity count, inspect the counted expression and mandatory filters in its own scope, "
                          "including nested CTEs and correlated queries. An unrelated filter does not establish eligibility. "
@@ -837,16 +805,13 @@ class TextToSQLEngine:
                          "Accept equivalent conditional aggregates and aliases; reject uncertainty. "
                          "AVG(column) already ignores NULL values in MariaDB. Do not demand an explicit IS NOT NULL in the average's input solely for that behavior. "
                          "A count of a related population is not a count of the grouping dimension. Distinguish projected measures from calculations only used in a filter. "
-                         'Return JSON {"accepted": true or false, "reason": "short explanation"}.'
-                         + review_context},
+                         'Return JSON {"accepted": true or false, "reason": "short explanation"}.'},
                         {"role": "user", "content": json.dumps({"question": question, "sql": sql,
                           "schema": schema_text, "definitions": definitions, **context,
                           "reference_context": reference_context or {},
                           "confirmed_metric": METRICS.get(locked_metric), "plan": plan.model_dump(),
                           "generation_strategy": strategy,
                           "independent_requirements": requirement_payload,
-                          "approved_entities": get_company_profile().model_dump()["entity_rules"] if obligation_errors else {},
-                          "requirement_failure_codes": obligation_errors,
                           "query_contract": decision.query_contract if strategy == "symbolic" and locked_metric is None else None,
                           "synthetic_status_columns": sorted(key for key in SYNTHETIC_STATUS_COLUMNS if key.split(".")[0] in view)}, ensure_ascii=False)},
                     ]
@@ -885,62 +850,20 @@ class TextToSQLEngine:
                     # relax the contract. Keep the actual obligations.
                     pending = []
                     continue
-                if obligation_errors:
-                    try:
-                        revised = validate_reviewed_repair(review, requirements, sql, self.catalog,
-                                                           locked_metric=locked_metric, authorized_catalog=metadata)
-                    except (ValueError,TypeError,KeyError,AttributeError) as repair_error:
-                        repair_codes = list(validation_codes(repair_error))
-                        # A reviewer may accept SQL but return a malformed or
-                        # incomplete replacement. Reconcile the contract itself
-                        # once, independently, before wasting another SQL attempt.
-                        revised = None
-                        if not independent_repair_used:
-                            independent_repair_used = True
-                            try:
-                                from app.text_to_sql.recovery import reconcile_requirements
-                                revised, reason = reconcile_requirements(
-                                    call=lambda prompt: self._call_llm(prompt, task="verification"),
-                                    question=question, context=context, sql=sql, schema=schema_text,
-                                    definitions=definitions, previous=requirements,
-                                    codes=list(dict.fromkeys(obligation_errors + repair_codes)),
-                                    catalog=self.catalog, locked_metric=locked_metric, authorized_catalog=metadata,
-                                )
-                                review = {**review, "correction_reason": reason}
-                                if diagnostic is not None:
-                                    diagnostic["contract_recovery"] = "independent_reconciliation"
-                            except (DecisionFailure, ValueError, TypeError, KeyError, AttributeError) as exc:
-                                failure_codes = list(dict.fromkeys(obligation_errors + ["requirement_reconciliation_failed"]))
-                                if diagnostic is not None:
-                                    diagnostic["reconciliation_codes"] = list(exc.codes) if isinstance(exc, DecisionFailure) else list(validation_codes(exc))
-                                if isinstance(exc, DecisionFailure) and exc.category == "provider_error":
-                                    failure_stage = "provider_error"
-                                    outcome.error = "Independent requirement reconciliation unavailable; query not executed."
-                                    break
-                        if revised is None:
-                            failure_codes = list(dict.fromkeys(failure_codes + ["requirement_conflict_unresolved"]))
-                            correction = "Requirement conflict unresolved. Produce a different SQL formulation that proves the original contract; do not weaken obligations."
-                            continue
-                    # New model-facing contracts cannot reintroduce deprecated
-                    # industry-specific compatibility fields through repair.
-                    try:
-                        requirement_payload = generic_payload(revised)
-                    except ValueError:
-                        failure_codes = ["legacy_contract_not_allowed"]
-                        correction = "Return only generic approved entity and physical obligations."
-                        continue
-                    requirements = revised
-                    projection_count = required_projection_count(revised)
-                    requirement_status = "review_reconciled"
-                    if diagnostic is not None:
-                        diagnostic["revised_requirements"] = requirement_payload
-                        diagnostic["correction_reason"] = _sanitize_error(review["correction_reason"])
-                        diagnostic["original_failure_codes"] = list(obligation_errors)
-                    failure_codes = []
-                    pending = []
-                    review_status = "model_accepted_reconciled"
-                else:
-                    review_status = "model_accepted"
+                if (review.get("requirements_conflict") or review.get("revised_requirements") is not None
+                        or review.get("correction_reason") is not None):
+                    failure_codes = ["intent_contract_revision_requested"]
+                    outcome.error = "Independent review disputed the established intent; query not executed."
+                    break
+                review_status = "model_accepted"
+            # Bind the execution to the original extracted obligations, not to
+            # a reviewer-provided replacement or mutated planning state.
+            if (initial_requirements_digest != (digest(requirement_payload) if requirement_payload is not None else None)
+                    or initial_requirements_digest != (digest(generic_payload(requirements)) if requirements is not None else None)):
+                failure_stage = "intent_contract"
+                failure_codes = ["business_contract_changed"]
+                outcome.error = "Business intent contract changed; query not executed."
+                break
             failure_stage = "execution"
             stage_started = perf_counter()
             try:
@@ -982,8 +905,8 @@ class TextToSQLEngine:
                 "result_check": "shape_truncation_and_explicit_output_grain",
                 "access_and_declared_joins_checked": True})
             # Persist bounded, independently reviewed semantic obligations,
-            # not raw SQL or result rows. The initial and final digests make
-            # any reconciliation explicit; this is not a correctness oracle.
+            # not raw SQL or result rows. The initial and final digests must
+            # agree; this is an integrity check, not a correctness oracle.
             if requirement_payload is not None:
                 final_digest=digest(requirement_payload)
                 semantic_contract={"version":1,"initial_sha256":initial_requirements_digest,
