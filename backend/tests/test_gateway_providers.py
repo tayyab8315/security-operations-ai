@@ -274,3 +274,35 @@ def test_missing_dotenv_llm_value_can_use_environment(tmp_path, monkeypatch):
     monkeypatch.setenv("GEMINI_API_KEY", "environment-fixture")
     assert Settings(_env_file=dotenv).gemini_api_key == "environment-fixture"
     assert Settings(_env_file=None).gemini_api_key == "environment-fixture"
+
+
+def test_input_budget_rejects_before_any_provider_call(fake_http):
+    from app.llm.prompt_budget import PromptBudgetExceeded
+    gateway = OpenRouterGateway(_settings(llm_input_budget_bytes=100))
+    with pytest.raises(PromptBudgetExceeded) as exc:
+        gateway.chat(task="routing", messages=[{"role": "user", "content": "x" * 200}])
+    assert exc.value.code == "prompt_budget_exceeded"
+    assert fake_http.calls == []
+
+
+def test_input_budget_counts_utf8_and_tool_schema():
+    from app.llm.prompt_budget import measure_prompt, check_prompt_budget, PromptBudgetExceeded
+    messages = [{"role": "user", "content": "سلام"}]
+    tools = [{"type": "function", "function": {"name": "search", "parameters": {"type": "object"}}}]
+    measured = measure_prompt(messages, tools)
+    assert measured.message_bytes > measure_prompt([{"role": "user", "content": "abcd"}]).message_bytes
+    assert measured.tool_bytes > 0
+    assert check_prompt_budget(messages, tools, limit=measured.total_bytes) == measured
+    with pytest.raises(PromptBudgetExceeded):
+        check_prompt_budget(messages, tools, limit=measured.total_bytes - 1)
+    assert check_prompt_budget(messages, tools, limit=0) == measured
+
+
+def test_input_budget_preserves_complete_messages_on_success(fake_http):
+    from app.llm.prompt_budget import measure_prompt
+    messages = [{"role": "system", "content": "Keep all constraints."},
+                {"role": "user", "content": "Original question"}]
+    fake_http.script = [FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(llm_input_budget_bytes=measure_prompt(messages).total_bytes))
+    gateway.chat(task="planning", messages=messages)
+    assert fake_http.calls[0]["json"]["messages"] == messages
