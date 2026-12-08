@@ -461,3 +461,75 @@ def test_invalid_task_policy_configuration_rejected(policies):
     from pydantic import ValidationError
     with pytest.raises(ValidationError):
         _settings(llm_task_policies=policies)
+
+
+def test_turn_budget_shared_across_tasks_and_nested_contexts(fake_http):
+    from app.llm.budget import turn_budget, TurnResourceExceeded
+    fake_http.script = [FakeResponse(200, OK_BODY) for _ in range(4)]
+    gateway = OpenRouterGateway(_settings())
+    with turn_budget(30, attempt_limit=2) as resources:
+        gateway.chat(task="routing", messages=[])
+        with turn_budget(20, attempt_limit=100) as nested:
+            assert nested is resources
+            gateway.chat(task="sql", messages=[])
+        with pytest.raises(TurnResourceExceeded):
+            gateway.chat(task="response", messages=[])
+        assert resources.snapshot()["http_attempts"] == 2
+        assert resources.snapshot()["reported_prompt_tokens"] == 6
+    with turn_budget(30, attempt_limit=1) as fresh:
+        gateway.chat(task="response", messages=[])
+        assert fresh.snapshot()["http_attempts"] == 1
+    assert len(fake_http.calls) == 3
+
+
+def test_turn_budget_counts_failed_http_attempts(fake_http):
+    from app.llm.budget import turn_budget, TurnResourceExceeded
+    fake_http.script = [FakeResponse(503), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(openrouter_max_retries=1))
+    with turn_budget(30, attempt_limit=1) as resources:
+        with pytest.raises(TurnResourceExceeded):
+            gateway.chat(task="sql", messages=[])
+        assert resources.snapshot()["http_attempts"] == 1
+        assert resources.snapshot()["successful_http_responses"] == 0
+    assert len(fake_http.calls) == 1
+
+
+def test_reported_token_budget_stops_subsequent_calls(fake_http):
+    from app.llm.budget import turn_budget, TurnResourceExceeded
+    fake_http.script = [FakeResponse(200, OK_BODY)]
+    with turn_budget(30, token_limit=4) as resources:
+        gateway = OpenRouterGateway(_settings())
+        gateway.chat(task="routing", messages=[])
+        with pytest.raises(TurnResourceExceeded):
+            gateway.chat(task="planning", messages=[])
+        snapshot = resources.snapshot()
+        assert snapshot["reported_prompt_tokens"] == 3
+        assert snapshot["reported_completion_tokens"] == 2
+        assert snapshot["blocked_attempts"] == 1
+    assert len(fake_http.calls) == 1
+
+
+def test_parallel_copied_contexts_share_atomic_attempt_counter():
+    from contextvars import copy_context
+    from concurrent.futures import ThreadPoolExecutor
+    from app.llm.budget import turn_budget, claim_turn_attempt, TurnResourceExceeded
+    def work():
+        try:
+            claim_turn_attempt()
+            return True
+        except TurnResourceExceeded:
+            return False
+    with turn_budget(30, attempt_limit=3) as resources:
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            futures = [pool.submit(copy_context().run, work) for _ in range(20)]
+            assert sum(f.result() for f in futures) == 3
+        assert resources.snapshot()["http_attempts"] == 3
+        assert resources.snapshot()["blocked_attempts"] == 17
+
+
+def test_missing_provider_usage_is_not_treated_as_complete_accounting(fake_http):
+    from app.llm.budget import turn_budget
+    fake_http.script = [FakeResponse(200, {"choices": OK_BODY["choices"]})]
+    with turn_budget(30) as resources:
+        OpenRouterGateway(_settings()).chat(task="response", messages=[])
+        assert resources.snapshot()["responses_with_missing_usage"] == 1
