@@ -319,6 +319,7 @@ class TextToSQLEngine:
         previous_clarification: str | None = None,
         conversation_context: dict | None = None,
         reference_context: dict | None = None,
+        canonical_intent: dict | None = None,
     ) -> QueryOutcome:
         self._llm_calls = 0
         self._prompt_tokens = 0
@@ -327,6 +328,22 @@ class TextToSQLEngine:
         self._task_usage = {}
         outcome = QueryOutcome(status="error", question=question)
         original_question = original_question or question
+        # The direct query API has its own request boundary. Chat supplies
+        # a sealed retrieval interpretation; never let its inputs drift.
+        if canonical_intent is not None:
+            from app.workflows.intent_contract import RetrievalIntent, digest
+            try:
+                payload=canonical_intent["payload"]
+                locked=RetrievalIntent.model_validate(payload)
+                if (canonical_intent["sha256"]!=digest(payload)
+                        or locked.original_question!=original_question
+                        or locked.database_question!=question
+                        or locked.advisory_data_intent.model_dump(mode="json")!=DataIntent.model_validate(data_intent or {}).model_dump(mode="json")):
+                    raise ValueError("Intent binding mismatch")
+            except (ValueError,KeyError,TypeError):
+                outcome.error="Retrieval intent binding could not be validated."
+                outcome.verification={"failure_stage":"intent_contract","failure_codes":["intent_binding_changed"]}
+                return outcome
         context = {"original_question": original_question, "data_intent": data_intent or {},
                    "previous_questions": previous_questions or [], "response_language": response_language,
                    "previous_clarification": previous_clarification,
@@ -424,6 +441,8 @@ class TextToSQLEngine:
                 extraction_codes = list(exc.codes)
         self._stage("requirements", stage_started)
         requirement_payload = generic_payload(requirements)
+        from app.workflows.intent_contract import digest
+        initial_requirements_digest = digest(requirement_payload) if requirement_payload is not None else None
         stage_started = perf_counter()
 
         def select_schema(messages):
@@ -962,6 +981,22 @@ class TextToSQLEngine:
                 "aggregate_lineage_check": "direct_filtered_left_join_counts_and_measures",
                 "result_check": "shape_truncation_and_explicit_output_grain",
                 "access_and_declared_joins_checked": True})
+            # Persist bounded, independently reviewed semantic obligations,
+            # not raw SQL or result rows. The initial and final digests make
+            # any reconciliation explicit; this is not a correctness oracle.
+            if requirement_payload is not None:
+                final_digest=digest(requirement_payload)
+                semantic_contract={"version":1,"initial_sha256":initial_requirements_digest,
+                    "sha256":final_digest,"reconciled":initial_requirements_digest!=final_digest,
+                    "confirmed_metric":locked_metric}
+                profile=get_company_profile()
+                if locked_metric and locked_metric in profile.metric_entities:
+                    semantic_contract["metric_entity"]=profile.metric_entities[locked_metric]
+                if len(json.dumps(requirement_payload,ensure_ascii=False))<=8192:
+                    semantic_contract["requirements"]=requirement_payload
+                else:
+                    semantic_contract["requirements_omitted"]=True
+                verification["semantic_contract"]=semantic_contract
             if not verification["verified"]:
                 if not failure_codes:
                     failure_codes = ["result_shape_verification_failed"]

@@ -44,7 +44,7 @@ class Engine:
         self.calls.append((question,kwargs))
         rows=[{"active_count":1,"former_count":1}] if len(self.calls)==1 else [{"name":"Example"}]
         return QueryOutcome(status="ok",question=question,rows=rows,columns=list(rows[0]),
-                            summary="Verified result.",verification={"verified":True})
+                            summary="Verified result.",verification={"verified":True,"semantic_contract":{"version":1,"sha256":"fixture","requirements":{"entity_population":"active_employee"}}})
 
 
 def turn(w,question,conversation=1,role="admin",business_user_id=None,user=7):
@@ -77,6 +77,9 @@ def test_native_messages_and_verified_result_across_workflow_instances(monkeypat
     ctx=g.routing_inputs[-1]["conversation_context"]
     assert [m["role"] for m in ctx["recent_messages"]]==["user","assistant"]
     assert ctx["last_verified_turn"]["result_sample"]==[{"active_count":1,"former_count":1}]
+    assert ctx["last_verified_turn"]["semantic_contract"]["requirements"]["entity_population"]=="active_employee"
+    assert ctx["last_verified_turn"]["intent_contract"]["version"]==1
+    assert e.calls[-1][1]["canonical_intent"]["payload"]["relation"]=="follow_up"
     assert ctx["previous_turn"]["intent"]["operation"]=="count"
     assert e.calls[-1][0]=="List names of working and former guards"
     assert e.calls[-1][1]["original_question"]=="mjy dono k name btao"

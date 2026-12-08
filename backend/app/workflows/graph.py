@@ -40,6 +40,7 @@ from app.workflows.response_format import route_instructions, route_format_error
 from app.workflows import intent
 from app.workflows.adaptive import pure_social
 from app.workflows.context_review import ContextReview, context_review_messages
+from app.workflows.intent_contract import RETRIEVAL_ROUTES, seal, source_question, checked_intent
 from app.semantic_layer.metrics import METRICS
 from app.workflows.context import (reset_for_principal, prompt_context, previous_user_questions, persist_context)
 from app.agents import conversation, schema_metadata
@@ -62,6 +63,7 @@ class ChatState(MessagesState, total=False):
     route: str  # database|documents|hybrid|general|clarification|spreadsheet|out_of_scope|company_writing
     social_act: str
     data_intent: dict
+    canonical_intent: dict
     routing_diagnostics: dict
     clarification_question: str
     previous_clarification: str
@@ -193,7 +195,7 @@ class ChatWorkflow:
             "final_answer": "", "citations": [], "data": [], "retry_count": 0,
             "verification": {}, "denial": False, "route": "",
             "sub_db_question": "", "sub_doc_question": "", "doc_query": "",
-            "tool_trace": [], "social_act": "", "data_intent": {},
+            "tool_trace": [], "social_act": "", "data_intent": {}, "canonical_intent": {},
             "routing_diagnostics": {}, "clarification_question": "",
             "previous_clarification": previous_clarification[:1000],
             "metadata_operation": "", "metadata_table": None,
@@ -415,7 +417,22 @@ class ChatWorkflow:
     # ------------------------------------------------------------------
     # Branch helpers
     # ------------------------------------------------------------------
+    def node_lock_intent(self, state: ChatState) -> dict:
+        if state.get("route") not in RETRIEVAL_ROUTES:
+            return {"canonical_intent":{}}
+        try:
+            return {"canonical_intent":seal(state)}
+        except (ValueError,KeyError,TypeError):
+            return {"canonical_intent":{},"route":"technical_error",
+                    "final_answer":_text("technical_error",state.get("detected_language","english")),
+                    "routing_diagnostics":{**(state.get("routing_diagnostics") or {}),
+                                           "status":"intent_contract_invalid"}}
+
     def _run_database(self, state: ChatState, question: str) -> dict:
+        try:
+            question=source_question(state,"database",question)
+        except (ValueError,KeyError,TypeError):
+            return {"status":"error","rows":[],"verification":{"failure_stage":"intent_contract","failure_codes":["intent_binding_changed"]}}
         outcome = self.engine.ask(
             question,
             role=Role(state["role"]),
@@ -430,6 +447,7 @@ class ChatWorkflow:
             # Independent SQL review retains reference history even when
             # the router calls a request new. It is not a planning filter.
             reference_context=prompt_context(state) if previous_user_questions(state) else {},
+            canonical_intent=state.get("canonical_intent") or None,
         )
         # A successful status without verification is not usable evidence.
         verified = outcome.status == "ok" and outcome.verification.get("verified") is True
@@ -455,6 +473,10 @@ class ChatWorkflow:
         return question
 
     def _run_documents(self, state: ChatState, question: str) -> dict:
+        try:
+            question=source_question(state,"documents",question)
+        except (ValueError,KeyError,TypeError):
+            return {"status":"error","chunks":[],"failure_stage":"intent_contract"}
         query = self._doc_query_for(state, question)
         try:
             kwargs = {}
@@ -793,6 +815,7 @@ class ChatWorkflow:
             builder = StateGraph(ChatState)
             builder.add_node("context", self._timed_node("context", self.node_context))
             builder.add_node("supervisor", self._timed_node("supervisor", self.node_supervisor))
+            builder.add_node("lock_intent", self._timed_node("lock_intent", self.node_lock_intent))
             builder.add_node("database", self._timed_node("database", self.node_database))
             builder.add_node("document", self._timed_node("document", self.node_document))
             builder.add_node("hybrid", self._timed_node("hybrid", self.node_hybrid))
@@ -804,8 +827,9 @@ class ChatWorkflow:
             builder.add_node("persist", self._timed_node("persist", self.node_persist))
             builder.add_edge(START, "context")
             builder.add_edge("context", "supervisor")
+            builder.add_edge("supervisor", "lock_intent")
             builder.add_conditional_edges(
-                "supervisor",
+                "lock_intent",
                 lambda s: s.get("route") or "clarification",
                 {"database": "database", "documents": "document",
                  "hybrid": "hybrid", "general": "general",
@@ -873,6 +897,8 @@ class ChatWorkflow:
                                              "engine_stage_ms":(db_result.get("verification") or {}).get("engine_stage_ms",{}),
                                              "engine_llm_task_usage":(db_result.get("verification") or {}).get("llm_task_usage",{})},
                              "routing": result.get("routing_diagnostics") or {},
+                             "intent_contract": {"version":1,"sha256":result["canonical_intent"]["sha256"]}
+                                 if result.get("canonical_intent") else None,
                              "schema_selection": {k: v for k, v in (db_result.get("verification") or {}).items()
                                                   if k in ("schema_selection_error", "attempts", "schema_selection_recovery")},
                              "sql_diagnostics": {k: v for k, v in (db_result.get("verification") or {}).items()
