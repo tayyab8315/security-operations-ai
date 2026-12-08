@@ -112,3 +112,114 @@ def test_plan_tables_are_advisory_after_sql_validation(monkeypatch):
     assert out.plan["tables"]==["roles"]
     assert len(executed)==1
     assert out.candidate_diagnostics[0]["plan_tables_reconciled"] is True
+
+
+def _fixed_contract_settings():
+    from app.core.config import get_settings
+    return get_settings().model_copy(update={
+        "adaptive_execution_enabled": False, "sql_symbolic_enabled": False,
+        "sql_joint_planning_enabled": False, "sql_independent_planning_enabled": False,
+        "sql_semantic_requirements_enabled": True, "sql_schema_drift_check": False,
+    })
+
+
+def _role_list_requirements():
+    return {"outputs": ["role_code"], "simple_metric": None,
+            "percentage_outputs": [], "instructions": ["List role codes"]}
+
+
+def _role_list_candidate(sql):
+    return {"plan": {"intent": "list", "tables": ["roles"],
+                     "expected_columns": ["role_code"]}, "sql": sql}
+
+
+def test_missing_business_contract_stops_before_sql_generation(monkeypatch):
+    from app.text_to_sql import engine
+    from app.database.models import Role
+    calls = []
+
+    class Gateway:
+        def chat(self, *, task, messages, **kwargs):
+            calls.append(task)
+            assert task == "planning"
+            return response({"outputs": "not a list"})
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("SQL must not execute without established requirements")
+
+    monkeypatch.setattr(engine, "execute_sql", forbidden)
+    out = engine.TextToSQLEngine(settings=_fixed_contract_settings(), gateway=Gateway()).ask(
+        "List role codes", role=Role.admin)
+    assert out.status == "error"
+    assert out.verification["failure_stage"] == "intent_contract"
+    assert "requirements_not_established" in out.verification["failure_codes"]
+    assert calls and set(calls) == {"planning"}
+
+
+def test_wrong_projection_retries_without_revising_business_contract(monkeypatch):
+    from types import SimpleNamespace
+    from app.text_to_sql import engine
+    from app.database.models import Role
+    from app.workflows.intent_contract import digest
+    calls = []
+    executed = []
+    requirements_seen = []
+    bad = "SELECT role_code, role_id FROM roles"
+    good = "SELECT role_code FROM roles"
+    candidates = iter([bad, good])
+
+    class Gateway:
+        def chat(self, *, task, messages, **kwargs):
+            calls.append(task)
+            if task == "planning" and "Independently extract" in messages[0]["content"]:
+                return response(_role_list_requirements())
+            if task == "planning":
+                return response({"tables": ["roles"]})
+            if task == "sql":
+                return response(_role_list_candidate(next(candidates)))
+            payload = json.loads(messages[-1]["content"])
+            requirements_seen.append(payload["independent_requirements"])
+            assert payload["sql"] == good
+            return response({"accepted": True, "reason": "Matches the original output"})
+
+    def execute(sql):
+        executed.append(sql)
+        return SimpleNamespace(rows=[{"role_code": "guard"}], columns=["role_code"],
+                               truncated=False, row_count=1)
+
+    monkeypatch.setattr(engine, "execute_sql", execute)
+    out = engine.TextToSQLEngine(settings=_fixed_contract_settings(), gateway=Gateway()).ask(
+        "List role codes", role=Role.admin)
+    assert out.status == "ok", out.error
+    assert calls.count("sql") == 2
+    assert calls.count("verification") == 1
+    assert executed == [good]
+    contract = out.verification["semantic_contract"]
+    assert contract["initial_sha256"] == contract["sha256"] == digest(requirements_seen[0])
+    assert contract["reconciled"] is False
+
+
+def test_reviewer_cannot_replace_established_business_contract(monkeypatch):
+    from app.text_to_sql import engine
+    from app.database.models import Role
+
+    class Gateway:
+        def chat(self, *, task, messages, **kwargs):
+            if task == "planning" and "Independently extract" in messages[0]["content"]:
+                return response(_role_list_requirements())
+            if task == "planning":
+                return response({"tables": ["roles"]})
+            if task == "sql":
+                return response(_role_list_candidate("SELECT role_code FROM roles"))
+            return response({"accepted": True, "reason": "Fixture replacement attempt",
+                             "requirements_conflict": True, "correction_reason": "Remove projection",
+                             "revised_requirements": {**_role_list_requirements(), "outputs": None}})
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("Reviewer must not authorize execution under a replacement contract")
+
+    monkeypatch.setattr(engine, "execute_sql", forbidden)
+    out = engine.TextToSQLEngine(settings=_fixed_contract_settings(), gateway=Gateway()).ask(
+        "List role codes", role=Role.admin)
+    assert out.status == "error"
+    assert out.verification["failure_codes"] == ["intent_contract_revision_requested"]
