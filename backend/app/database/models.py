@@ -111,6 +111,8 @@ class Conversation(Base):
 
     __tablename__ = "conversations"
 
+    principal_digest: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
     deployment_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
