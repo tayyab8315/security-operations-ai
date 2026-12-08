@@ -953,14 +953,9 @@ def verified_database_response(db, language):
     metric=review.get("confirmed_metric")
     if metric not in get_metrics() or columns != [metric] or type(value) is not int or value < 0:
         return None
-    labels={
-        "active_employee_count":("There are currently {n} employees in the company.","Company mein is waqt {n} employees hain.","کمپنی میں اس وقت {n} ملازمین ہیں۔"),
-        "active_guard_count":("There are currently {n} employed guards.","Hamare paas is waqt {n} employed guards hain.","اس وقت {n} گارڈز ملازمت میں ہیں۔"),
-        "deployed_guard_count":("There are {n} employed guards with deployed assignments.","Hamare paas {n} deployed guards hain jo abhi employed hain.","اس وقت {n} ملازم گارڈز تعینات ہیں۔"),
-    }
-    if metric not in labels:
-        return None
-    return labels[metric][{"english":0,"roman_urdu":1,"urdu":2}[language]].format(n=value)
+    from app.company.registry import get_company_profile
+    template = get_company_profile().metric_response_templates.get(metric, {}).get(language)
+    return template.format(n=value) if template else None
 
 
 _NUM = re.compile(r"\d[\d,]*(?:\.\d+)?")
