@@ -125,6 +125,10 @@ REQUIREMENTS = (
     "entity_population: entity ID only if the requested root rows or scalar aggregate are over that entity; "
     "null for unrelated root entities or mixed populations. A grouped result has the grouping population as its root, "
     "not the entity being counted or searched in a subquery. Use null unless the approved entity describes the outer population exactly. "
+    "preserve_root_rows: true only for an explicit complete registered root population report with optional related measurements, "
+    "such as every member including those with no related records. Requires entity_population, null simple_metric, and a root entity not defined by a related record. "
+    "Use false for requests restricted to matching records, presence/absence tests, rankings with row limits, or uncertain scope. "
+    "Do not infer this obligation from an ordinary list or scalar count. "
     "entity_existence: use for explicit presence/absence of an approved eligible entity related to the returned rows, "
     "with negated=true for absence. Not for an event related to a root entity unless the event itself is registered. "
     "Ordinary physical-table questions are supported even without a registered business entity. Use the authorized catalog to distinguish physical rows, attributes and registered business entities. Never invent an ID for an unregistered entity; retain its full condition in instructions instead. "
@@ -469,7 +473,7 @@ class PromptSpec:
 
 PROMPTS = MappingProxyType({
     "routing.intent": PromptSpec("routing.intent", 1, "routing", ROUTING, "IntentDecision"),
-    "database.requirements": PromptSpec("database.requirements", 1, "planning", REQUIREMENTS, "GenericRequirements"),
+    "database.requirements": PromptSpec("database.requirements", 2, "planning", REQUIREMENTS, "GenericRequirements"),
     "database.schema_selection": PromptSpec("database.schema_selection", 1, "planning", SELECTION, "Selection"),
     "database.generation": PromptSpec("database.generation", 1, "sql", SQL_GENERATION, "PlanAndSQL"),
     "database.review": PromptSpec("database.review", 1, "verification", SQL_REVIEW, "ReviewDecision"),
@@ -481,7 +485,7 @@ PROMPTS = MappingProxyType({
     "response.generation": PromptSpec("response.generation", 1, "response", FINAL_RESPONSE, "text"),
     "response.review": PromptSpec("response.review", 1, "verification", FINAL_REVIEW, "supported/issues"),
     "response.writing_review": PromptSpec("response.writing_review", 1, "verification", WRITING_REVIEW, "accepted"),
-    "database.intent_revalidation": PromptSpec("database.intent_revalidation", 1, "planning", INTENT_REVALIDATION, "GenericRequirements"),
+    "database.intent_revalidation": PromptSpec("database.intent_revalidation", 2, "planning", INTENT_REVALIDATION, "GenericRequirements"),
     "response.conversation": PromptSpec("response.conversation", 1, "response", CONVERSATION, "text"),
     "response.conversation_review": PromptSpec("response.conversation_review", 1, "verification", CONVERSATION_REVIEW, "accepted"),
     "response.social": PromptSpec("response.social", 1, "response", SOCIAL_RESPONSE, "text"),
@@ -501,7 +505,7 @@ FRAGMENTS = MappingProxyType({
         "The full_authorized_table_names inventory is for awareness only. Select only tables with supplied details. "
         "If a needed table or relationship may be missing, return needs_clarification=true so the application can expand the catalog before asking the user. "
         "Never infer absent columns, omit a required condition, or substitute a nearby table.", "fragment"),
-    "database.joint_planning_fragment": PromptSpec("database.joint_planning_fragment", 1, "planning", JOINT_PLANNING_FRAGMENT, "fragment"),
+    "database.joint_planning_fragment": PromptSpec("database.joint_planning_fragment", 2, "planning", JOINT_PLANNING_FRAGMENT, "fragment"),
     "routing.scope_review_fragment": PromptSpec("routing.scope_review_fragment", 1, "verification", SCOPE_REVIEW_FRAGMENT, "fragment"),
     "routing.context_reconciliation_fragment": PromptSpec("routing.context_reconciliation_fragment", 1, "verification", CONTEXT_RECONCILIATION_FRAGMENT, "fragment"),
     "response.format_database": PromptSpec("response.format_database", 1, "response", FORMAT_DATABASE, "fragment"),
