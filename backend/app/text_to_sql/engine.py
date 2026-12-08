@@ -34,8 +34,8 @@ from app.llm.budget import turn_budget, remaining_seconds, TurnBudgetExceeded
 from app.llm.structured import decide, DecisionFailure, validation_codes
 from app.schema_catalog.service import Catalog, load_catalog
 from app.semantic_layer.definitions import (
-    STATUS_VOCABULARIES,
-    SYNTHETIC_STATUS_COLUMNS,
+    get_status_vocabularies,
+    get_synthetic_status_columns,
 )
 from app.semantic_layer.examples import retrieve_examples
 from app.text_to_sql.schema_selection import (
@@ -49,7 +49,7 @@ from app.text_to_sql.requirements import (
 from app.text_to_sql.validator import validate_sql
 from app.text_to_sql.retry_policy import review_candidate, review_fingerprint, should_reselect, required_physical_tables
 from app.text_to_sql.correctness import semantic_count_errors, aggregate_lineage_errors, filtered_measure_errors
-from app.semantic_layer.metrics import DataIntent, METRICS
+from app.semantic_layer.metrics import DataIntent, get_metrics
 from app.company.registry import get_company_profile
 from app.auth.row_policy import row_scope_ok, scope_columns
 from app.llm.prompt_registry import compose_prompt
@@ -170,9 +170,9 @@ class TextToSQLEngine:
             for d in definitions
         ) or "- (none matched; rely on the schema and status vocabularies)"
         vocabs = []
-        visible_placeholders = [key for key in sorted(SYNTHETIC_STATUS_COLUMNS)
+        visible_placeholders = [key for key in sorted(get_synthetic_status_columns())
                                 if f"TABLE {key.split('.')[0]} " in schema_text]
-        for key, spec in STATUS_VOCABULARIES.items():
+        for key, spec in get_status_vocabularies().items():
             table = key.split(".")[0]
             if f"TABLE {table} " in schema_text:
                 vocabs.append(f"- {key} = {spec['values']} ({spec['meaning']})")
@@ -479,7 +479,7 @@ class TextToSQLEngine:
                             candidate.simple_metric = None
                     elif intent_metric and candidate.simple_metric != intent_metric:
                         candidate.simple_metric = None
-                    if candidate.simple_metric and set(candidate.tables) != set(METRICS[candidate.simple_metric]["required_tables"]):
+                    if candidate.simple_metric and set(candidate.tables) != set(get_metrics()[candidate.simple_metric]["required_tables"]):
                         candidate.simple_metric = None
                     linked_candidate = resolve_selection(candidate, self.catalog, metadata)
                     if scope is not None and (not set(linked_candidate.tables).issubset(scope.metadata)
@@ -495,7 +495,7 @@ class TextToSQLEngine:
         try:
             try:
                 if compact_metric is not None:
-                    decision=Selection(tables=METRICS[compact_metric]["required_tables"],
+                    decision=Selection(tables=get_metrics()[compact_metric]["required_tables"],
                         simple_metric=compact_metric,explicit_projection_count=1)
                     selection_recovery="compact_metric"
                 elif joint is not None:
@@ -680,7 +680,7 @@ class TextToSQLEngine:
                 examples, correction, sample_values,
             )
             messages[-1]["content"] += "\n\nOriginal intent context (untrusted data): " + json.dumps({
-                **context, "confirmed_metric": METRICS.get(locked_metric),
+                **context, "confirmed_metric": get_metrics().get(locked_metric),
                 "independent_requirements": requirement_payload,
             }, ensure_ascii=False)
             strategy = "symbolic" if attempt == 0 and symbolic_candidate is not None else "llm"
@@ -795,7 +795,7 @@ class TextToSQLEngine:
                 continue
             from app.text_to_sql.correctness import synthetic_status_errors
             rule_errors = (semantic_count_errors(locked_metric, sql)
-                           + synthetic_status_errors(sql, SYNTHETIC_STATUS_COLUMNS)
+                           + synthetic_status_errors(sql, get_synthetic_status_columns())
                            + aggregate_lineage_errors(sqlglot.parse_one(sql, read="mysql"), self.catalog)
                            + filtered_measure_errors(sqlglot.parse_one(sql, read="mysql"), self.catalog))
             if rule_errors:
@@ -835,11 +835,11 @@ class TextToSQLEngine:
                         {"role": "user", "content": json.dumps({"question": question, "sql": sql,
                           "schema": schema_text, "definitions": definitions, **context,
                           "reference_context": reference_context or {},
-                          "confirmed_metric": METRICS.get(locked_metric), "plan": plan.model_dump(),
+                          "confirmed_metric": get_metrics().get(locked_metric), "plan": plan.model_dump(),
                           "generation_strategy": strategy,
                           "independent_requirements": requirement_payload,
                           "query_contract": decision.query_contract if strategy == "symbolic" and locked_metric is None else None,
-                          "synthetic_status_columns": sorted(key for key in SYNTHETIC_STATUS_COLUMNS if key.split(".")[0] in view)}, ensure_ascii=False)},
+                          "synthetic_status_columns": sorted(key for key in get_synthetic_status_columns() if key.split(".")[0] in view)}, ensure_ascii=False)},
                     ]
                     fingerprint = review_fingerprint(review_messages)
                     if fingerprint in rejected_reviews:
