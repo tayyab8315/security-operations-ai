@@ -38,7 +38,7 @@ def test_registry_is_versioned_and_immutable():
     assert len(PROMPTS) == 24
     for entry in prompt_manifest():
         spec = get_prompt(entry["prompt_id"])
-        assert entry["version"] == 1
+        assert entry["version"] == (2 if spec.prompt_id in {"database.requirements", "database.intent_revalidation", "database.joint_planning_fragment"} else 1)
         assert entry["template_sha256"] == sha256(spec.template.encode("utf-8")).hexdigest()
         assert compose_prompt(spec.prompt_id) == spec.template
         assert "template" not in entry and "company_rules" not in entry
@@ -150,7 +150,7 @@ def test_prompt_fragments_are_versioned_and_not_standalone_attribution():
 
     assert len(FRAGMENTS) == 8
     for prompt_id, spec in FRAGMENTS.items():
-        assert spec.version == 1
+        assert spec.version == (2 if prompt_id == "database.joint_planning_fragment" else 1)
         assert any(row["prompt_id"] == prompt_id for row in prompt_manifest())
         assert identify_prompt([{"role": "system", "content": compose_prompt(prompt_id)}],
                                task=spec.task) is None
