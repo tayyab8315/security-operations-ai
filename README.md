@@ -81,7 +81,7 @@ module, so the repo history mirrors the phased plan.
 
 ## GitHub Codespaces (development/testing)
 
-Use the [Codespaces setup guide](docs/codespaces.md). The dev container installs Python, Node, native MariaDB, PostgreSQL, Redis, Qdrant and OCR dependencies. Supply the reviewed SQL dump under gitignored `storage/private/` and LLM keys via Codespaces Secrets. The application starts on private port 8000; the original dump is never committed or modified.
+Use the [Codespaces setup guide](docs/codespaces.md). The dev container installs Python, Node, native MariaDB, PostgreSQL, Redis, Qdrant and OCR dependencies. Supply the reviewed SQL dump under gitignored `storage/private/` and LLM keys in the gitignored root `.env` file. The application starts on private port 8000; the original dump is never committed or modified.
 
 ### Universal schema intelligence and acceptance
 
