@@ -254,7 +254,7 @@ class ChatWorkflow:
 
         try:
             result = decide(call=call, messages=[
-                {"role": "system", "content": intent.SYSTEM},
+                {"role": "system", "content": intent.routing_system()},
                 {"role": "user", "content": intent.classify_input(raw, resolved, previous, state.get("previous_clarification"), conversation_context=memory)},
             ], model=intent.IntentDecision, stage="routing", check=check,
                 request_id=state.get("request_id", "-"))
@@ -278,7 +278,7 @@ class ChatWorkflow:
                 return self._gateway_call(task="verification", structured=True, messages=messages)
             try:
                 reviewed = decide(call=review_call, messages=[
-                    {"role": "system", "content": intent.SYSTEM + (
+                    {"role": "system", "content": intent.routing_system() + (
                         "\nIndependently reassess company relevance, metadata intent and genuine ambiguity. "
                         "Do not refuse valid company questions solely because they involve a technical term "
                         "or an unregistered metric. Do not assume permission or perform retrieval.")},
@@ -293,7 +293,7 @@ class ChatWorkflow:
                     # Recover a false clarification only with two independent
                     # matching data interpretations. Never override scope denial.
                     resolved_review = decide(call=review_call,messages=[
-                        {"role":"system","content":intent.SYSTEM+
+                        {"role":"system","content":intent.routing_system()+
                          "\nIndependently resolve this conversation again. Prior ambiguity and data interpretations disagreed. "
                          "Choose a data route only if the original language and conversation resolve the request."},
                         {"role":"user","content":intent.classify_input(raw,resolved,previous,
