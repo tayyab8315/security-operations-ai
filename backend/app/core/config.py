@@ -114,6 +114,8 @@ class Settings(BaseSettings):
     sql_adaptive_candidates_enabled: bool = True  # generate alternatives only on failure
     sql_fast_response_enabled: bool = True  # verified empty/numeric scalar results
     llm_turn_budget_seconds: float = Field(default=45.0, ge=5, le=300)
+    llm_turn_http_attempt_limit: int = Field(default=0, ge=0, le=1000)
+    llm_turn_reported_token_limit: int = Field(default=0, ge=0, le=10_000_000)
     # Serialized UTF-8 input bytes, not model tokens. Zero disables enforcement.
     llm_input_budget_bytes: int = Field(default=0, ge=0, le=50_000_000)
     hybrid_parallel_enabled: bool = True
