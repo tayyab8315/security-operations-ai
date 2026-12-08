@@ -81,6 +81,8 @@ class Document(Base):
 
     __tablename__ = "documents"
 
+    deployment_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("users_app.id"), nullable=False, index=True)
     title: Mapped[str] = mapped_column(String(500), nullable=False)
@@ -108,6 +110,8 @@ class Conversation(Base):
     API-visible log."""
 
     __tablename__ = "conversations"
+
+    deployment_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(
