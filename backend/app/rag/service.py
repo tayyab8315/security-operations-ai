@@ -36,6 +36,16 @@ def retrieve(*, query: str, user_id: int, role: str, top_k: int | None = None, g
             client, query=q, user_id=user_id, role=role, top_k=pool
         )
     original = search(query)
+    if getattr(settings, "rag_evidence_recovery_enabled", False):
+        from app.rag.access import authorized_candidates
+        from app.rag.recovery import recover_evidence
+        call = gateway_call or OpenRouterGateway().chat
+        expanded_pool = min(100, max(pool * 2, settings.rag_candidate_k))
+        return recover_evidence(query, original,
+            search=lambda q: rag_store.hybrid_search(client, query=q, user_id=user_id,
+                role=role, top_k=expanded_pool, candidate_k=expanded_pool),
+            authorize=lambda rows: authorized_candidates(rows, user_id=user_id, role=role),
+            call=call, limit=limit, min_dense=settings.rag_min_dense_score)
     candidates = original
     best = max((r.get("dense_score") or 0.0 for r in original), default=0.0)
     if settings.rag_adaptive_enabled and best < settings.rag_min_dense_score:
