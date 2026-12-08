@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from app.llm.prompt_registry import compose_prompt
 
 
 def candidate_blind_messages(original_messages, reference_context):
@@ -12,13 +13,7 @@ def candidate_blind_messages(original_messages, reference_context):
     review reason, result, or proposed replacement is accepted as an input.
     """
     messages = [dict(message) for message in original_messages]
-    messages[0]["content"] += (
-        "\nIndependently re-evaluate the original request from scratch. "
-        "Resolve genuine references using authorized historical context. "
-        "Do not assume that any interpretation must change. "
-        "Return the complete requirements supported by the original request; "
-        "do not invent or remove constraints to make execution easier."
-    )
+    messages[0]["content"] += compose_prompt("database.intent_revalidation")[len(compose_prompt("database.requirements")):]
     payload = json.loads(messages[-1]["content"])
     payload["reference_context"] = reference_context or {}
     messages[-1]["content"] = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
