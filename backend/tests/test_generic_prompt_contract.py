@@ -35,7 +35,7 @@ def test_registry_is_versioned_and_immutable():
     from app.llm.prompt_registry import PROMPTS, FRAGMENTS, compose_prompt, get_prompt, prompt_manifest
 
     assert {"routing.intent", "database.requirements", "database.schema_selection"}.issubset(PROMPTS)
-    assert len(PROMPTS) == 24
+    assert len(PROMPTS) == 25
     for entry in prompt_manifest():
         spec = get_prompt(entry["prompt_id"])
         assert entry["version"] == (2 if spec.prompt_id in {"database.requirements", "database.intent_revalidation", "database.joint_planning_fragment"} else 1)
