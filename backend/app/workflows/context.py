@@ -114,7 +114,7 @@ def persist_context(state):
             "resolved_question":turn["resolved_question"],
             "clarification_question":clipped(state.get("clarification_question") or answer),
             "intent":turn["intent"],"request_id":req}
-    elif route=="technical_error" and relation in ("clarification_answer","correction","unresolved") and pending:
+    elif route=="technical_error" and relation in ("clarification_answer","correction","follow_up","unresolved") and pending:
         updates["pending_clarification"]=pending
     else:
         updates["pending_clarification"]={}

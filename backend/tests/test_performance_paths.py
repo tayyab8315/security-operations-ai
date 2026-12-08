@@ -53,6 +53,7 @@ def test_social_and_metric_path_are_conservative():
     hint=DataIntent(simple_metric="active_employee_count")
     metadata={"users":{}}
     assert eligible_metric(hint,{},metadata)=="active_employee_count"
+    assert eligible_metric(DataIntent(simple_metric="active_employee_count",requested_filters=["currently employed"]),{},metadata)=="active_employee_count"
     assert eligible_metric(hint,{"previous_questions":["earlier request"]},metadata) is None
     assert eligible_metric(hint,{}, {}) is None
     assert eligible_metric(DataIntent(simple_metric="active_employee_count",dimensions=["role"]),{},metadata) is None
@@ -111,6 +112,7 @@ def test_document_insufficient_evidence_stops_before_review():
     assert calls==["response"]
     assert result["verification"]["reflection_status"]=="insufficient_evidence"
     assert not result["citations"]
+    assert result["verification"]["evidence_sufficiency"]=="insufficient"
 
 
 def test_compact_metric_engine_uses_only_one_planning_call(monkeypatch):
@@ -134,7 +136,7 @@ def test_compact_metric_engine_uses_only_one_planning_call(monkeypatch):
     settings=get_settings().model_copy(update={"adaptive_execution_enabled":True,"sql_symbolic_enabled":True,
         "sql_schema_drift_check":False,"sql_semantic_requirements_enabled":True})
     out=engine.TextToSQLEngine(settings=settings,gateway=Gateway()).ask("How many employees are still employed?",
-        role=Role.admin,data_intent={"simple_metric":"active_employee_count"})
+        role=Role.admin,data_intent={"simple_metric":"active_employee_count","requested_filters":["currently employed"]})
     assert out.status=="ok",out.error
     assert out.verification["semantic_review"]=="confirmed_compiler"
     assert out.verification["schema_selection_recovery"]=="compact_metric"
