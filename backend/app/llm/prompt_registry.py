@@ -496,6 +496,11 @@ PROMPTS = MappingProxyType({
 
 
 FRAGMENTS = MappingProxyType({
+    "database.progressive_selection": PromptSpec("database.progressive_selection", 1, "planning",
+        " The authorized_catalog contains a ranked subset of detailed tables, not the complete database. "
+        "The full_authorized_table_names inventory is for awareness only. Select only tables with supplied details. "
+        "If a needed table or relationship may be missing, return needs_clarification=true so the application can expand the catalog before asking the user. "
+        "Never infer absent columns, omit a required condition, or substitute a nearby table.", "fragment"),
     "database.joint_planning_fragment": PromptSpec("database.joint_planning_fragment", 1, "planning", JOINT_PLANNING_FRAGMENT, "fragment"),
     "routing.scope_review_fragment": PromptSpec("routing.scope_review_fragment", 1, "verification", SCOPE_REVIEW_FRAGMENT, "fragment"),
     "routing.context_reconciliation_fragment": PromptSpec("routing.context_reconciliation_fragment", 1, "verification", CONTEXT_RECONCILIATION_FRAGMENT, "fragment"),
