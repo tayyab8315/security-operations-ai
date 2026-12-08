@@ -589,7 +589,7 @@ compose_prompt("routing.context_reconciliation_fragment")},
     def node_verification(self, state: ChatState) -> dict:
         allowed: set[str] = set()
         notes: list[str] = []
-        db = state.get("db_result") or {}
+        db = usable_database_evidence(state.get("db_result") or {})
         doc = state.get("doc_result") or {}
         data: list[dict] = []
         if db:
@@ -618,6 +618,7 @@ compose_prompt("routing.context_reconciliation_fragment")},
                 "tool_trace": state.get("tool_trace") or [],
             },
             "data": data,
+            "db_result": db,
         }
 
     # ------------------------------------------------------------------
@@ -627,7 +628,7 @@ compose_prompt("routing.context_reconciliation_fragment")},
         language = state["detected_language"]
         route = state["route"]
         # A previous turn's evidence must never enter another route's response.
-        db = (state.get("db_result") or {}) if route in ("database", "hybrid") else {}
+        db = usable_database_evidence(state.get("db_result") or {}) if route in ("database", "hybrid") else {}
         doc = (state.get("doc_result") or {}) if route in ("documents", "hybrid") else {}
 
         # Deterministic endings for non-ok branches (no LLM numbers).
@@ -893,6 +894,14 @@ compose_prompt("routing.context_reconciliation_fragment")},
                 "engine_llm_calls": db_usage.get("llm_calls", 0),
             },
         }
+
+
+def usable_database_evidence(db):
+    """An ok status alone never grants permission to expose database evidence."""
+    if db.get("status") == "ok" and (db.get("verification") or {}).get("verified") is not True:
+        return {**db, "status": "error", "rows": [], "columns": [], "summary": None,
+                "sql": None, "sql_hash": None}
+    return db
 
 
 def verified_database_response(db, language):
