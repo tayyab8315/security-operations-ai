@@ -390,8 +390,9 @@ class TextToSQLEngine:
                         return outcome
                     # Invalid or nonmatching confirmation falls back to full planning.
                     extraction_codes=list(exc.codes)
+        progressive_enabled = getattr(self.settings, "progressive_schema_selection_enabled", False)
         joint = None
-        if (_prior_contract_sha256 is None and compact_metric is None and intent_metric is None
+        if (not progressive_enabled and _prior_contract_sha256 is None and compact_metric is None and intent_metric is None
                 and getattr(self.settings,"adaptive_execution_enabled",False)
                 and getattr(self.settings,"sql_joint_planning_enabled",False)
                 and getattr(self.settings,"sql_semantic_requirements_enabled",True)
@@ -456,7 +457,7 @@ class TextToSQLEngine:
             requirement_status = "independently_revalidated"
         stage_started = perf_counter()
 
-        def select_schema(messages):
+        def select_schema(messages, *, scope=None):
             def check(candidate):
                 if not candidate.needs_clarification:
                     # A metric hint must never force a per-entity or
@@ -471,12 +472,17 @@ class TextToSQLEngine:
                         candidate.simple_metric = None
                     if candidate.simple_metric and set(candidate.tables) != set(METRICS[candidate.simple_metric]["required_tables"]):
                         candidate.simple_metric = None
-                    resolve_selection(candidate, self.catalog, metadata)
+                    linked_candidate = resolve_selection(candidate, self.catalog, metadata)
+                    if scope is not None and (not set(linked_candidate.tables).issubset(scope.metadata)
+                            or not required_physical_tables(requirements).issubset(linked_candidate.tables)):
+                        raise ValueError("Selection does not cover the supplied detail view and required tables")
             return decide(call=lambda prompt: self._call_llm(prompt, task="planning"),
                           messages=messages, model=Selection, stage="schema_selection",
                           check=check).value
 
         selection_recovery = "not_needed"
+        progressive_status = "not_used"
+        progressive_detail_count = len(metadata)
         try:
             try:
                 if compact_metric is not None:
@@ -487,7 +493,32 @@ class TextToSQLEngine:
                     decision=joint.selection
                     selection_recovery="joint_planning"
                 else:
-                    decision = select_schema(selection_messages(question, metadata, all_definitions, symbolic_enabled=symbolic_enabled, requirements=requirement_payload, **context))
+                    scope = None
+                    if progressive_enabled:
+                        from app.schema_catalog.progressive import selection_scope
+                        scope = selection_scope(question, metadata, self.catalog, requirements,
+                            top_k=self.settings.progressive_schema_top_k)
+                        progressive_status = "full_catalog" if scope is None else "shortlisted"
+                    decision = None
+                    if scope is not None:
+                        progressive_detail_count = len(scope.metadata)
+                        try:
+                            proposal = select_schema(selection_messages(
+                                question, scope.metadata, definitions_for_schema(self.catalog, scope.metadata),
+                                symbolic_enabled=symbolic_enabled, requirements=requirement_payload,
+                                ranked_tables=scope.ranked, full_catalog_names=scope.full_names, **context),
+                                scope=scope)
+                            if not proposal.needs_clarification:
+                                decision = proposal
+                                progressive_status = "shortlist_selected"
+                        except DecisionFailure as exc:
+                            if exc.category != "invalid_output":
+                                raise
+                        if decision is None:
+                            progressive_status = "expanded_to_full"
+                    if decision is None:
+                        decision = select_schema(selection_messages(question, metadata, all_definitions,
+                            symbolic_enabled=symbolic_enabled, requirements=requirement_payload, **context))
             except DecisionFailure as first:
                 if first.category != "invalid_output" or not symbolic_enabled:
                     raise
@@ -526,6 +557,9 @@ class TextToSQLEngine:
                 outcome.error = decision.clarification or "The available schema cannot answer this request reliably."
                 outcome.verification={"failure_stage":"schema_selection_clarification",
                                       "schema_selection_recovery":selection_recovery,
+                                      "progressive_schema_selection":progressive_status,
+                                      "progressive_detail_tables":progressive_detail_count,
+                                      "authorized_catalog_tables":len(metadata),
                                       "semantic_requirements":requirement_status}
                 outcome.usage={"llm_calls":self._llm_calls,"prompt_tokens":self._prompt_tokens,
                                "completion_tokens":self._completion_tokens}
@@ -536,7 +570,10 @@ class TextToSQLEngine:
             outcome.status = "error"
             outcome.error = "A technical problem prevented reliable table selection. Please try again."
             outcome.verification = {"schema_selection_error": exc.category, "attempts": exc.attempts,
-                                    "failure_codes": list(exc.codes)}
+                                    "failure_codes": list(exc.codes),
+                                    "progressive_schema_selection": progressive_status,
+                                    "progressive_detail_tables": progressive_detail_count,
+                                    "authorized_catalog_tables": len(metadata)}
             outcome.usage = {"llm_calls": self._llm_calls, "prompt_tokens": self._prompt_tokens,
                              "completion_tokens": self._completion_tokens}
             return outcome
@@ -934,6 +971,9 @@ class TextToSQLEngine:
                                          "semantic_requirements": requirement_status,
                                          "attempts": outcome.attempts, "symbolic_status": symbolic_reason})
         outcome.verification.update({"retry_trace": retry_trace, "schema_reselected": schema_reselected,
+                                     "progressive_schema_selection": progressive_status,
+                                     "progressive_detail_tables": progressive_detail_count,
+                                     "authorized_catalog_tables": len(metadata),
                                      "duplicate_negative_review_calls_avoided": avoided_review_calls,
                                      "duplicate_candidate_stopped": duplicate_candidate_stopped,
                                      "requirement_extraction_codes": extraction_codes,
