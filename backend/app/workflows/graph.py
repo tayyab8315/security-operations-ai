@@ -39,6 +39,7 @@ from app.workflows.agent_tools import check_draft
 from app.workflows.response_format import route_instructions, route_format_error
 from app.workflows import intent
 from app.workflows.adaptive import pure_social
+from app.workflows.context_review import ContextReview, context_review_messages
 from app.semantic_layer.metrics import METRICS
 from app.workflows.context import (reset_for_principal, prompt_context, previous_user_questions, persist_context)
 from app.agents import conversation, schema_metadata
@@ -238,14 +239,7 @@ class ChatWorkflow:
                 standalone = (decision.standalone_question or "").strip()
                 if not standalone:
                     raise DecisionValidationError("resolved_standalone_followup_required")
-                def normalized_text(value):
-                    return " ".join((value or "").casefold().split()).rstrip("?.!؟۔").strip()
-                # A continuing retrieval must actually resolve the reference.
-                # A complete independent question should instead be marked new.
-                if normalized_text(standalone) in {
-                    normalized_text(raw), normalized_text(decision.interpreted_utterance)
-                }:
-                    raise DecisionValidationError("expand_context_reference_or_mark_new")
+                # Completeness is semantic, not a text inequality test.
             if decision.route == "hybrid" and not (
                 (decision.database_question or "").strip() and (decision.document_question or "").strip()
             ):
@@ -340,6 +334,53 @@ class ChatWorkflow:
                                                 "attempts": result.attempts,
                                                 "review_attempts": exc.attempts,
                                                 "codes": list(exc.codes)}}
+        context_review_status = "not_required"
+        context_review_attempts = 0
+        # A proposed new/follow_up label must not decide whether the reviewer
+        # can see the relevant authorized history.
+        if (decision.route in ("database","documents","hybrid") and previous
+                and (memory["last_verified_turn"] or memory["pending_clarification"]
+                     or (memory["previous_turn"] or {}).get("route") in ("database","documents","hybrid","clarification","technical_error"))):
+            review_input = intent.classify_input(raw, resolved, previous,
+                state.get("previous_clarification"), conversation_context=memory)
+            def assess(proposal, allow_replacement):
+                nonlocal context_review_attempts
+                verdict = decide(call=lambda messages: self._gateway_call(task="verification",
+                    structured=True,messages=messages),messages=context_review_messages(
+                    review_input,proposal,allow_replacement=allow_replacement),
+                    model=ContextReview,stage="context_semantic_review",
+                    request_id=state.get("request_id","-"))
+                context_review_attempts += verdict.attempts
+                return verdict.value
+            def clarification(verdict, status):
+                return {"route":"clarification","detected_language":decision.language,
+                        "context_relation":relation_for(decision),
+                        "clarification_question":(verdict.clarification_question or "")[:1000],
+                        "routing_diagnostics":{"status":status,"attempts":result.attempts,
+                            "context_review_attempts":context_review_attempts}}
+            try:
+                verdict=assess(decision,True)
+                if verdict.accepted:
+                    context_review_status="accepted"
+                elif verdict.replacement is not None and verdict.replacement.route==decision.route:
+                    replacement=verdict.replacement
+                    try:
+                        check(replacement)
+                    except (ValueError,TypeError):
+                        return clarification(verdict,"context_replacement_invalid")
+                    confirmed=assess(replacement,False)
+                    if not confirmed.accepted:
+                        return clarification(confirmed,"context_disagreement")
+                    decision=replacement
+                    context_review_status="corrected"
+                else:
+                    return clarification(verdict,"context_unresolved")
+            except DecisionFailure as exc:
+                return {"route":"technical_error","detected_language":decision.language,
+                        "final_answer":_text("technical_error",decision.language),
+                        "routing_diagnostics":{"status":"context_review_"+exc.category,
+                            "attempts":result.attempts,"codes":list(exc.codes),
+                            "context_review_attempts":context_review_attempts+exc.attempts}}
         normalized = (decision.standalone_question or resolved).strip()
         display_language = intent.language_name(decision.language)
         label = decision.language if display_language != "English" else "english"
@@ -354,6 +395,8 @@ class ChatWorkflow:
                                           "scope_review": review_status,
                                           "review_attempts": review_attempts,
                                           "reconciliation_attempts":reconciliation_attempts,
+                                          "context_review":context_review_status,
+                                          "context_review_attempts":context_review_attempts,
                                           "context_relation": relation,
                                           "history_messages": len(memory["recent_messages"]),
                                           "pending_clarification": bool(memory["pending_clarification"])}}

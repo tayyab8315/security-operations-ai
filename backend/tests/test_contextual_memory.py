@@ -20,8 +20,13 @@ class ScriptedGateway:
         self.decisions=iter(decisions)
         self.routing_inputs=[]
         self.routing_calls=0
+        self.context_reviews=[]
+        self.context_verdicts=iter(())
 
     def chat(self,*,task,messages,**kwargs):
+        if task=="verification" and "Independently review contextual interpretation" in messages[0]["content"]:
+            self.context_reviews.append(json.loads(messages[-1]["content"]))
+            return body(next(self.context_verdicts,{"accepted":True}))
         if task in ("routing","verification") and "Classify intent for the active company" in messages[0]["content"]:
             data=json.loads(messages[-1]["content"])
             self.routing_inputs.append(data)
@@ -214,24 +219,47 @@ def test_language_switch_followup_preserves_constraints_and_current_language(mon
     assert len(e.calls)==3
 
 
-def test_unexpanded_followup_is_repaired_before_database_execution(monkeypatch):
-    fragment = db("How many of them are male?", "follow_up")
-    expanded = db("Count male employees within the currently employed population", "follow_up")
-    w,g,e = workflow(monkeypatch,[db("Count currently employed employees"),fragment,expanded])
+def test_mislabeled_new_followup_is_independently_corrected(monkeypatch):
+    fragment = db("inn mn sy kitny males hain?", "new","roman_urdu")
+    expanded = db("Count male employees within the currently employed population","follow_up","roman_urdu")
+    w,g,e = workflow(monkeypatch,[db("Count currently employed employees"),fragment])
+    g.context_verdicts=iter([{"accepted":False,"replacement":expanded},{"accepted":True}])
     turn(w,"How many employees are currently employed?")
-    result=turn(w,"How many of them are male?")
+    result=turn(w,"inn mn sy kitny males hain?")
     assert result["route"]=="database"
     assert result["resolved_question"]==expanded["standalone_question"]
-    assert result["verification"]["routing"]["status"]=="repaired"
+    assert result["verification"]["routing"]["context_review"]=="corrected"
     assert e.calls[-1][0]==expanded["standalone_question"]
-    assert g.routing_calls==3
+    assert e.calls[-1][1]["conversation_context"]["relation"]=="follow_up"
+    assert g.context_reviews[0]["original_input"]["conversation_context"]["last_verified_turn"]
+    assert g.routing_calls==2 and len(g.context_reviews)==2
 
 
-def test_unexpanded_followup_never_reaches_database(monkeypatch):
-    fragment = db("How many of them are male?", "follow_up")
-    w,g,e = workflow(monkeypatch,[db("Count current employees"),fragment,fragment])
+def test_unresolved_context_never_reaches_database(monkeypatch):
+    fragment=db("How many of them are male?","new")
+    w,g,e=workflow(monkeypatch,[db("Count current employees"),fragment])
+    g.context_verdicts=iter([{"accepted":False,"clarification_question":"Which population do you mean?"}])
     turn(w,"Count current employees")
     result=turn(w,"How many of them are male?")
-    assert result["route"]=="technical_error"
+    assert result["route"]=="clarification"
     assert len(e.calls)==1
-    assert "expand_context_reference_or_mark_new" in result["verification"]["routing"]["codes"]
+    assert result["verification"]["routing"]["status"]=="context_unresolved"
+
+
+def test_complete_repeat_is_not_rejected_by_string_equality(monkeypatch):
+    question="Count open shifts"
+    w,g,e=workflow(monkeypatch,[db(question),db(question,"follow_up")])
+    g.context_verdicts=iter([{"accepted":True}])
+    turn(w,question)
+    result=turn(w,question)
+    assert result["route"]=="database"
+    assert len(e.calls)==2
+    assert result["verification"]["routing"]["context_review"]=="accepted"
+
+
+def test_context_review_cannot_override_retrieval_route(monkeypatch):
+    w,g,e=workflow(monkeypatch,[db("Count records"),db("Count other records")])
+    g.context_verdicts=iter([{"accepted":False,"replacement":{"route":"schema_metadata","metadata_operation":"table_list"}}])
+    turn(w,"Count records")
+    assert turn(w,"Count other records")["route"]=="clarification"
+    assert len(e.calls)==1
