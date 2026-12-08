@@ -274,7 +274,9 @@ class TextToSQLEngine:
         self._completion_tokens = 0
         self._model_used = None
         self._task_usage = {}
-        with turn_budget(self.settings.llm_turn_budget_seconds):
+        with turn_budget(self.settings.llm_turn_budget_seconds,
+                         attempt_limit=self.settings.llm_turn_http_attempt_limit,
+                         token_limit=self.settings.llm_turn_reported_token_limit) as resources:
             outcome = self._ask(question, **kwargs)
             prior = outcome.verification.pop("_revalidation_source_sha256", None)
             if prior is not None:
@@ -295,6 +297,7 @@ class TextToSQLEngine:
                     outcome.verification["initial_plan_attempts"] = first_attempts
                     outcome.attempts += first_attempts
                     outcome.verification["attempts"] = outcome.attempts
+        outcome.verification["turn_resources_at_engine_exit"] = resources.snapshot()
         outcome.verification["engine_elapsed_ms"] = round((perf_counter()-started)*1000)
         outcome.verification["engine_stage_ms"] = dict(self._stage_ms)
         outcome.verification["engine_unattributed_ms"] = max(0, outcome.verification["engine_elapsed_ms"] - sum(self._stage_ms.values()))
