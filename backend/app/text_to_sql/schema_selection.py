@@ -92,10 +92,12 @@ def selection_system():
 # Compatibility snapshot; runtime calls selection_system.
 SYSTEM = selection_system()
 def selection_messages(question, metadata, definitions, correction=None, *, original_question=None,
-                       data_intent=None, previous_questions=None, response_language="English", previous_clarification=None, conversation_context=None, symbolic_enabled=False, requirements=None):
+                       data_intent=None, previous_questions=None, response_language="English", previous_clarification=None, conversation_context=None, symbolic_enabled=False, requirements=None, ranked_tables=None, full_catalog_names=None):
     from app.schema_catalog.retrieval import rank_for_selection
-    ranked = rank_for_selection(question, metadata)
+    ranked = rank_for_selection(question, metadata) if ranked_tables is None else list(ranked_tables)
     system = selection_system()
+    if full_catalog_names is not None:
+        system += compose_prompt("database.progressive_selection")
     if symbolic_enabled:
         system += "\n" + CONTRACT_INSTRUCTIONS + "\nQueryContract JSON schema: " + json.dumps(QueryContract.model_json_schema(), ensure_ascii=False)
     return [{"role": "system", "content": system},
@@ -108,7 +110,8 @@ def selection_messages(question, metadata, definitions, correction=None, *, orig
                  "previous_user_questions": previous_questions or [], "previous_clarification": previous_clarification,
                  "conversation_context":conversation_context or {},
                  "response_language": response_language, "confirmed_metrics": METRICS,
-                 "independent_requirements": requirements}, ensure_ascii=False, separators=(",", ":"))}]
+                 "independent_requirements": requirements,
+                 **({"full_authorized_table_names": list(full_catalog_names)} if full_catalog_names is not None else {})}, ensure_ascii=False, separators=(",", ":"))}]
 
 def resolve_selection(selection, catalog, allowed):
     metadata = allowed if isinstance(allowed, dict) else {name: {"columns": catalog.table(name).column_names()} for name in allowed if catalog.table(name)}
