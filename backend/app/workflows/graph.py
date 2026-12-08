@@ -427,6 +427,9 @@ class ChatWorkflow:
             previous_questions=previous_user_questions(state) if state.get("is_follow_up") else [],
             conversation_context=({"relation":state.get("context_relation"),"interpreted_utterance":state.get("interpreted_utterance") or None,**prompt_context(state)}
                                   if state.get("is_follow_up") else {}),
+            # Independent SQL review retains reference history even when
+            # the router calls a request new. It is not a planning filter.
+            reference_context=prompt_context(state) if previous_user_questions(state) else {},
         )
         # A successful status without verification is not usable evidence.
         verified = outcome.status == "ok" and outcome.verification.get("verified") is True

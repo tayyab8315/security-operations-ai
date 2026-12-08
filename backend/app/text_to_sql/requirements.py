@@ -717,6 +717,45 @@ def _contextual_rule(rule, requirements, root, scopes, rules):
     return matches[0] if len(matches) == 1 else rule
 
 
+def _unrequested_scalar_population_filter(requirements, root, scopes, rules, obligations, populations):
+    """Detect subtype narrowing in a direct scalar count using approved metadata.
+
+    This is a bounded proof, not a general SQL equivalence checker. Only
+    plain, nonconditional counts of one physical source are covered.
+    """
+    query = root.expression
+    sources = physical(root)
+    if (len(scopes)!=1 or len(sources)!=1 or len(root.selected_sources)!=1
+            or any(query.args.get(k) for k in ("joins","group","having","limit","offset"))
+            or len(query.expressions)!=1):
+        return False
+    node=query.expressions[0]
+    if isinstance(node,exp.Alias):
+        node=node.this
+    if not isinstance(node,exp.Count) or _count_operand(node)[2]:
+        return False
+    alias,table=next(iter(sources.items()))
+    names={name for name,_ in populations}
+    names.update(item.entity_id for item,_ in obligations
+                 if item.target=="output" and item.output_index==0 and item.component=="whole")
+    from app.text_to_sql.physical_requirements import _matches_predicate
+    for name in names:
+        rule=rules[name]
+        if rule.table!=table or rule.related is not None:
+            continue
+        rule=_contextual_rule(rule,requirements,root,scopes,rules)
+        discriminators={col for other in rules.values()
+                        if other.table==table and other.key==rule.key
+                        for col in other.filters} - set(rule.filters)
+        explicit=[item for item in requirements.physical_predicates if item.table==table]
+        for predicate in _where(root):
+            if any(c.table.lower()==alias and c.name.lower() in discriminators
+                   for c in predicate.find_all(exp.Column)):
+                if not any(_matches_predicate(predicate,alias,item) for item in explicit):
+                    return True
+    return False
+
+
 def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None):
     if requirements is None:
         return []
@@ -736,6 +775,8 @@ def semantic_requirement_errors(requirements, sql, catalog, *, entity_rules=None
             return ["semantic_shape_unproved"]
         projections = tree.expressions
         errors = physical_errors(requirements, root, scopes, catalog)
+        if _unrequested_scalar_population_filter(requirements,root,scopes,rules,obligations,populations):
+            errors.append("unrequested_population_restriction")
         expected = projection_count(requirements)
         if expected is not None and len(projections) != expected:
             errors.append("explicit_projection_mismatch")

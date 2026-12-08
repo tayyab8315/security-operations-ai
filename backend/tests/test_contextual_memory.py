@@ -112,6 +112,7 @@ def test_unrelated_topic_and_principal_change(monkeypatch):
     turn(w,"Count other records")
     assert g.routing_inputs[-1]["conversation_context"]["last_verified_turn"]
     assert e.calls[-1][1]["conversation_context"]=={}
+    assert e.calls[-1][1]["reference_context"]["last_verified_turn"]
     turn(w,"Count records",role="guard",business_user_id=42)
     assert not g.routing_inputs[-1]["conversation_context"]["recent_messages"]
     assert g.routing_inputs[-1]["conversation_context"]["last_verified_turn"] is None

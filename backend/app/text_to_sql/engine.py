@@ -318,6 +318,7 @@ class TextToSQLEngine:
         response_language: str = "English",
         previous_clarification: str | None = None,
         conversation_context: dict | None = None,
+        reference_context: dict | None = None,
     ) -> QueryOutcome:
         self._llm_calls = 0
         self._prompt_tokens = 0
@@ -366,7 +367,7 @@ class TextToSQLEngine:
             if proposal is not None:
                 try:
                     confirmation=decide(call=lambda prompt:self._call_llm(prompt,task="planning"),
-                        messages=metric_confirmation_messages(original_question),model=MetricConfirmation,
+                        messages=metric_confirmation_messages(original_question,reference_context=reference_context),model=MetricConfirmation,
                         stage="compact_metric_confirmation").value
                     if confirmation.metric==proposal:
                         compact_metric=proposal
@@ -714,6 +715,13 @@ class TextToSQLEngine:
                 obligation_errors = list(dict.fromkeys(obligation_errors+["explicit_projection_mismatch"]))
             if requirement_status == "invalid_output_review_pending":
                 obligation_errors = list(dict.fromkeys(obligation_errors+["requirements_not_established"]))
+            if "unrequested_population_restriction" in obligation_errors:
+                # Do not revise the established contract to accommodate a
+                # candidate that narrows a proven scalar population.
+                failure_codes = obligation_errors
+                correction = "Remove unrequested population restrictions; preserve the established entity and explicit filters."
+                pending = []
+                continue
             if obligation_errors:
                 failure_codes = obligation_errors
                 correction = ("Independent requirements not proven: " + "; ".join(obligation_errors)
@@ -790,7 +798,7 @@ class TextToSQLEngine:
                          "required entities, business filters, outer joins, anti-joins. Compare original question to normalized question; "
                          "reject meaning changes, missing or extra filters and unnecessary joins, even if SQL is valid. "
                          "Reject unconfirmed business meanings used as facts unless the user explicitly defines the requested condition. "
-                          "Use conversation_context only for genuine references and clarification answers. "
+                          "Use conversation_context and reference_context only for genuine references and clarification answers. Independently detect unresolved references even if the router calls the request new. "
                          "Check the current utterance together with the relevant earlier request, resolved intent and explicit clarification. "
                          "Historical results are not current facts or authorization. Do not discard inherited constraints or force unrelated context. "
                          "Apply the approved business definitions exactly. "
@@ -814,6 +822,7 @@ class TextToSQLEngine:
                          + review_context},
                         {"role": "user", "content": json.dumps({"question": question, "sql": sql,
                           "schema": schema_text, "definitions": definitions, **context,
+                          "reference_context": reference_context or {},
                           "confirmed_metric": METRICS.get(locked_metric), "plan": plan.model_dump(),
                           "generation_strategy": strategy,
                           "independent_requirements": requirement_payload,
