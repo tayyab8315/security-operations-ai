@@ -671,6 +671,7 @@ compose_prompt("routing.context_reconciliation_fragment")},
                 verification = dict(state.get("verification") or {})
                 verification.update({"answer_numbers_checked":True,"draft_accepted":True,
                     "reflection_checks":0,"reflection_status":"deterministic_verified_result",
+                    "evidence_integrity":"bound" if state.get("request_id") or state.get("canonical_intent") else "not_bound",
                     "deterministic_fallback":False,"response_strategy":"verified_result"})
                 return {"final_answer":fast,"citations":[],"verification":verification}
 
@@ -771,7 +772,7 @@ compose_prompt("routing.context_reconciliation_fragment")},
             draft = " ".join(p for p in parts if p) or _text("insufficient", language)
 
         citations: list[dict] = []
-        if chunks:
+        if chunks and accepted:
             cited = sorted({int(m) for m in re.findall(r"\[(\d+)\]", draft)
                             if 1 <= int(m) <= len(chunks)})
             citations = [
