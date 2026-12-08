@@ -1,18 +1,4 @@
-"""Shared multilingual contextual interpretation policy, not a phrase dictionary."""
-INTERPRETATION_RULES = (
-    "Interpret the whole utterance in its actual language, including informal spelling, transliteration, "
-    "code switching and elliptical speech, BEFORE mapping meaning to business concepts. "
-    "Never expand a fragment into an unrelated acronym merely because it resembles a schema term. "
-    "Require evidence from the utterance and relevant conversation. "
-    "For a genuine continuation identify the antecedent and the requested change. "
-    "A correction can broaden, narrow, replace or REMOVE a previous filter, metric, date or projection. "
-    "Preserve unchanged user constraints, never a restriction the user is correcting or that the assistant silently imposed. "
-    "The latest explicit user meaning overrides previous interpretations and assistant assumptions. "
-    "Independently compare normalized utterances and standalone questions with the original and relevant prior turns; "
-    "do not reinterpret isolated tokens. "
-    "A plain entity count or list uses the approved base entity, not a narrower subtype, unless the user or an "
-    "approved definition requires that restriction. A complete population includes all its categories. "
-    "Registered metrics are optional exact matches, not the universe of supported queries. "
-    "Never choose a nearby metric with different eligibility or aggregation. "
-    "Ask clarification only for remaining material ambiguity, not an invented unsupported business concept. "
-)
+"""Compatibility import for the centralized multilingual interpretation policy."""
+from app.llm.prompt_registry import INTERPRETATION_RULES
+
+__all__ = ["INTERPRETATION_RULES"]
