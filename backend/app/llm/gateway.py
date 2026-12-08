@@ -81,6 +81,8 @@ class OpenRouterGateway:
     def __init__(self, settings: Settings | None = None) -> None:
         self.settings = settings or get_settings()
         self._cooldowns: dict[tuple[str, str], float] = {}
+        from app.llm.runtime import runtime
+        self._runtime = runtime if self.settings.llm_shared_runtime_enabled else None
 
     # -- configuration ---------------------------------------------------
     def _endpoint(self, provider: str) -> _ProviderEndpoint:
@@ -236,8 +238,15 @@ class OpenRouterGateway:
         for attempt in range(endpoint.max_retries + 1):
             started = time.perf_counter()
             try:
-                with httpx.Client(timeout=bounded_timeout(endpoint.timeout_seconds)) as client:
-                    resp = client.post(url, json=payload, headers=headers)
+                timeout = bounded_timeout(endpoint.timeout_seconds)
+                pooled = (self._runtime.client(self._runtime.scope(provider, endpoint.base_url, endpoint.api_key))
+                          if self._runtime is not None else None)
+                if pooled is not None:
+                    resp = pooled.post(url, json=payload, headers=headers,
+                                       timeout=bounded_timeout(endpoint.timeout_seconds))
+                else:
+                    with httpx.Client(timeout=timeout) as client:
+                        resp = client.post(url, json=payload, headers=headers)
                 log.info("llm_attempt task=%s provider=%s model=%s attempt=%d http_status=%d elapsed_ms=%d",
                          task, provider, payload["model"], attempt+1, resp.status_code,
                          round((time.perf_counter()-started)*1000))
@@ -317,7 +326,12 @@ class OpenRouterGateway:
             for model in models:
                 remaining_seconds()
                 key = (provider, model)
-                if self._cooldowns.get(key, 0) > time.monotonic():
+                endpoint = self._endpoint(provider)
+                shared_key = ((*self._runtime.scope(provider, endpoint.base_url, endpoint.api_key), model)
+                              if self._runtime is not None else None)
+                cooling = (self._runtime.cooling(shared_key) if self._runtime is not None
+                           else self._cooldowns.get(key, 0) > time.monotonic())
+                if cooling:
                     log.info("llm_cooldown_skip task=%s provider=%s model=%s", task, provider, model)
                     continue
                 try:
@@ -325,12 +339,17 @@ class OpenRouterGateway:
                         structured=structured, temperature=temperature, max_tokens=max_tokens,
                         tools=tools, model=model)
                     self._cooldowns.pop(key, None)
+                    # Shared cooldowns expire naturally. A concurrent success
+                    # must not erase a newer failure recorded by another call.
                     log.info("llm_served task=%s provider=%s requested_model=%s actual_model=%s",
                              task, provider, model, body["model"])
                     return body
                 except (_TransientError, _ModelUnavailableError) as exc:
                     last_failure = exc
-                    self._cooldowns[key] = time.monotonic() + max(0, self.settings.llm_model_cooldown_seconds)
+                    if self._runtime is not None:
+                        self._runtime.failed(shared_key, self.settings.llm_model_cooldown_seconds)
+                    else:
+                        self._cooldowns[key] = time.monotonic() + max(0, self.settings.llm_model_cooldown_seconds)
                     log.warning("LLM model unavailable: %s/%s", provider, model)
         if last_failure is not None:
             raise last_failure
