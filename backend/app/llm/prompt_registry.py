@@ -413,6 +413,47 @@ INDEPENDENT_PLAN = (
     "null preservation, aggregation and ambiguity. Do not generate SQL."
 )
 
+JOINT_PLANNING_FRAGMENT = (
+    "\nIn the SAME response, extract requirements independently from the original question "
+    "before selecting schema. Output an object with requirements and selection. "
+    "Use null simple_metric in both for this dynamic planning route. Do not output SQL.\n"
+    + REQUIREMENTS
+)
+
+SCOPE_REVIEW_FRAGMENT = (
+    "\nIndependently reassess company relevance, metadata intent and genuine ambiguity. "
+    "Do not refuse valid company questions solely because they involve a technical term "
+    "or an unregistered metric. Do not assume permission or perform retrieval."
+)
+
+CONTEXT_RECONCILIATION_FRAGMENT = (
+    "\nIndependently resolve this conversation again. Prior ambiguity and data interpretations disagreed. "
+    "Choose a data route only if the original language and conversation resolve the request."
+)
+
+FORMAT_DATABASE = (
+    "This is a database-only answer. Answer naturally from database records only. "
+    "Do not use Database Facts, Document Facts, Sources, or similar section headings. "
+    "Do not mention document retrieval, policies without evidence, or missing document evidence. "
+    "The interface already renders the database rows as a table; give a concise relevant "
+    "summary, not another table or a row-by-row repetition. For a single count or value, state it directly."
+)
+
+FORMAT_DOCUMENTS = (
+    "This is a documents-only answer. Use only retrieved document passages, "
+    "cite their [n] markers, and do not include database headings or discuss missing database data."
+)
+
+FORMAT_HYBRID = (
+    "This is a hybrid answer. Clearly distinguish database records from document evidence. "
+    "Cite document passages with their [n] markers. If one requested source has no evidence, "
+    "state that limitation only for that part. Do not repeat database rows as a second table."
+)
+
+FORMAT_DEFAULT = (
+    "Answer concisely and naturally."
+)
+
 @dataclass(frozen=True)
 class PromptSpec:
     prompt_id: str
@@ -454,9 +495,20 @@ PROMPTS = MappingProxyType({
 })
 
 
+FRAGMENTS = MappingProxyType({
+    "database.joint_planning_fragment": PromptSpec("database.joint_planning_fragment", 1, "planning", JOINT_PLANNING_FRAGMENT, "fragment"),
+    "routing.scope_review_fragment": PromptSpec("routing.scope_review_fragment", 1, "verification", SCOPE_REVIEW_FRAGMENT, "fragment"),
+    "routing.context_reconciliation_fragment": PromptSpec("routing.context_reconciliation_fragment", 1, "verification", CONTEXT_RECONCILIATION_FRAGMENT, "fragment"),
+    "response.format_database": PromptSpec("response.format_database", 1, "response", FORMAT_DATABASE, "fragment"),
+    "response.format_documents": PromptSpec("response.format_documents", 1, "response", FORMAT_DOCUMENTS, "fragment"),
+    "response.format_hybrid": PromptSpec("response.format_hybrid", 1, "response", FORMAT_HYBRID, "fragment"),
+    "response.format_default": PromptSpec("response.format_default", 1, "response", FORMAT_DEFAULT, "fragment"),
+})
+
+
 def get_prompt(prompt_id: str) -> PromptSpec:
     """Unknown IDs fail explicitly rather than silently selecting a fallback."""
-    return PROMPTS[prompt_id]
+    return PROMPTS[prompt_id] if prompt_id in PROMPTS else FRAGMENTS[prompt_id]
 
 
 def compose_prompt(prompt_id: str, *, company_rules: str = "", language: str | None = None) -> str:
@@ -480,7 +532,7 @@ def prompt_manifest() -> tuple[dict, ...]:
     return tuple({"prompt_id": spec.prompt_id, "version": spec.version,
                   "task": spec.task, "output_contract": spec.output_contract,
                   "template_sha256": spec.template_sha256}
-                 for spec in PROMPTS.values())
+                 for spec in (*PROMPTS.values(), *FRAGMENTS.values()))
 
 
 
