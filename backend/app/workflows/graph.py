@@ -874,7 +874,9 @@ compose_prompt("routing.context_reconciliation_fragment")},
             "business_user_id": business_user_id,
             "raw_question": message,
         }
-        with turn_budget(self.settings.llm_turn_budget_seconds):
+        with turn_budget(self.settings.llm_turn_budget_seconds,
+                         attempt_limit=self.settings.llm_turn_http_attempt_limit,
+                         token_limit=self.settings.llm_turn_reported_token_limit) as resources:
             result = self.graph().invoke(
                 initial, {"configurable": {"thread_id": thread_id_for(conversation_id)}}
             )
@@ -901,6 +903,7 @@ compose_prompt("routing.context_reconciliation_fragment")},
                               and db_result.get("sql") else None),
             "verification": {**(result.get("verification") or {}),
                              "performance": {"workflow_elapsed_ms":round((perf_counter()-started)*1000),
+                                             "turn_resources":resources.snapshot(),
                                              "node_ms":dict(self._node_ms),
                                              "workflow_llm_task_usage":dict(self._workflow_task_usage),
                                              "engine_elapsed_ms":(db_result.get("verification") or {}).get("engine_elapsed_ms"),
