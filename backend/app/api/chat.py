@@ -16,6 +16,7 @@ from app.auth.deps import CurrentUser, get_current_user
 from app.core.errors import AppError
 from app.database.models import ChatMessage, Conversation, Role
 from app.database.session import get_db
+from app.database.resources import business_tenant_scope
 from app.monitoring.audit import write_audit
 from app.workflows.graph import get_workflow
 
@@ -54,14 +55,15 @@ def chat(
         db.commit()
         db.refresh(conv)
 
-    result = get_workflow().chat(
-        user_id=user.id,
-        user_email=user.email,
-        role=user.role.value,
-        business_user_id=user.business_user_id,
-        conversation_id=conv.id,
-        message=payload.message,
-    )
+    with business_tenant_scope(user.tenant):
+        result = get_workflow().chat(
+            user_id=user.id,
+            user_email=user.email,
+            role=user.role.value,
+            business_user_id=user.business_user_id,
+            conversation_id=conv.id,
+            message=payload.message,
+        )
 
     # Enforce disclosure at the API boundary, including after a role downgrade.
     result["sql"] = result.get("sql") if user.role == Role.admin else None
