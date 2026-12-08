@@ -39,7 +39,7 @@ import httpx
 
 from app.core.config import Settings, get_settings
 from app.core.errors import AppError, NotConfiguredError
-from app.llm.budget import bounded_timeout, remaining_seconds
+from app.llm.budget import bounded_timeout, remaining_seconds, record_turn_usage
 from app.llm.retry_policy import AttemptBudget, retry_after_seconds, retry_delay
 from app.core.logging import get_logger
 
@@ -284,6 +284,7 @@ class OpenRouterGateway:
                     usage = {}
                     body["usage"] = usage
                 usage["provider"] = provider
+                record_turn_usage(usage)
                 return body
             except _TransientError as exc:
                 last_exc = exc
