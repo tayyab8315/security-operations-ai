@@ -148,3 +148,45 @@ def test_zero_match_fixture_demonstrates_join_population_loss():
         assert db.execute(sql).fetchall() == [(1,1),(2,0)]
         assert db.execute(sql.replace("LEFT JOIN","JOIN")).fetchall() == [(1,1)]
         assert db.execute(sql.replace("GROUP BY","WHERE l.amount>0 GROUP BY")).fetchall() == [(1,1)]
+
+
+def test_reaggregated_measure_detects_two_hop_fanout():
+    from app.text_to_sql.grain import derived_measure_fanout_errors
+    cat = fixture()
+    base = ("WITH totals AS (SELECT parent_id,SUM(amount) n FROM left_items GROUP BY parent_id) "
+            "SELECT SUM(t.n) FROM totals t JOIN parents p ON p.id=t.parent_id")
+    expanded = base + " JOIN right_items r ON r.parent_id=p.id"
+    assert not derived_measure_fanout_errors(qualified_tree(base,cat),cat)
+    assert derived_measure_fanout_errors(qualified_tree(expanded,cat),cat)
+    assert derived_measure_fanout_errors(qualified_tree(expanded.replace("SUM(t.n)","AVG(t.n)"),cat),cat)
+    assert not derived_measure_fanout_errors(qualified_tree(expanded.replace("SUM(t.n)","MAX(t.n)"),cat),cat)
+    assert not derived_measure_fanout_errors(qualified_tree(expanded.replace("SUM(t.n)","SUM(DISTINCT t.n)"),cat),cat)
+    assert derived_measure_fanout_errors(qualified_tree(expanded + " GROUP BY t.parent_id",cat),cat)
+
+
+def test_reaggregated_measure_accepts_unique_preaggregated_sibling():
+    from app.text_to_sql.grain import derived_measure_fanout_errors
+    cat = fixture()
+    sql = ("WITH l AS (SELECT parent_id,SUM(amount) n FROM left_items GROUP BY parent_id), "
+           "r AS (SELECT parent_id,COUNT(*) n FROM right_items GROUP BY parent_id) "
+           "SELECT SUM(l.n) FROM l JOIN parents p ON p.id=l.parent_id "
+           "LEFT JOIN r ON r.parent_id=p.id")
+    assert not derived_measure_fanout_errors(qualified_tree(sql,cat),cat)
+
+
+def test_derived_measure_multiplication_with_nonempty_fixture():
+    import sqlite3
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("CREATE TABLE parents(id INTEGER PRIMARY KEY);"
+                         "CREATE TABLE left_items(id INTEGER PRIMARY KEY,parent_id INTEGER,amount INTEGER);"
+                         "CREATE TABLE right_items(id INTEGER PRIMARY KEY,parent_id INTEGER,amount INTEGER);"
+                         "INSERT INTO parents VALUES(1),(2);"
+                         "INSERT INTO left_items VALUES(1,1,5),(2,1,7),(3,2,8);"
+                         "INSERT INTO right_items VALUES(1,1,1),(2,1,1),(3,2,1);")
+        base = ("WITH totals AS (SELECT parent_id,SUM(amount) n FROM left_items GROUP BY parent_id) "
+                "SELECT SUM(t.n) FROM totals t JOIN parents p ON p.id=t.parent_id")
+        assert db.execute(base).fetchone() == (20,)
+        assert db.execute(base + " JOIN right_items r ON r.parent_id=p.id").fetchone() == (32,)
+        avg = base.replace("SUM(t.n)","AVG(t.n)")
+        assert db.execute(avg).fetchone() == (10.0,)
+        assert abs(db.execute(avg + " JOIN right_items r ON r.parent_id=p.id").fetchone()[0] - 32/3) < 1e-9
