@@ -67,6 +67,15 @@ def retrieve(*, query: str, user_id: int, role: str, top_k: int | None = None, g
 
 
 def answer_question(*, query: str, user_id: int, role: str) -> dict:
+    from app.llm.budget import turn_budget
+    settings = get_settings()
+    with turn_budget(settings.llm_turn_budget_seconds,
+                     attempt_limit=settings.llm_turn_http_attempt_limit,
+                     token_limit=settings.llm_turn_reported_token_limit):
+        return _answer_question(query=query, user_id=user_id, role=role)
+
+
+def _answer_question(*, query: str, user_id: int, role: str) -> dict:
     settings = get_settings()
     results = retrieve(query=query, user_id=user_id, role=role)
     if not results:
