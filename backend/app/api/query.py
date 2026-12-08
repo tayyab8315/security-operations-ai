@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from app.auth.deps import CurrentUser, get_current_user
 from app.database.session import get_db
+from app.database.resources import business_tenant_scope
 from app.monitoring.audit import write_audit
 from app.text_to_sql.engine import TextToSQLEngine
 
@@ -46,11 +47,12 @@ def query(
     db: Session = Depends(get_db),
 ) -> QueryResponse:
     engine = TextToSQLEngine()
-    outcome = engine.ask(
-        payload.question,
-        role=user.role,
-        business_user_id=user.business_user_id,
-    )
+    with business_tenant_scope(user.tenant):
+        outcome = engine.ask(
+            payload.question,
+            role=user.role,
+            business_user_id=user.business_user_id,
+        )
     write_audit(
         db,
         actor=user.email,
