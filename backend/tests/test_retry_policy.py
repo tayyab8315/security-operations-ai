@@ -354,3 +354,49 @@ def test_intent_revalidation_invalid_output_never_generates_second_sql(monkeypat
     assert calls.count("sql") == calls.count("verification") == 1
     assert calls.count("planning") == 4
     assert "requirements_not_established" in out.verification["failure_codes"]
+
+
+def test_progressive_selection_expands_before_returning_clarification(monkeypatch):
+    from types import SimpleNamespace
+    from app.text_to_sql import engine
+    from app.schema_catalog import progressive
+    from app.database.models import Role
+
+    selections = []
+    executed = []
+    def rank(question, metadata):
+        return ["roles", *sorted(set(metadata) - {"roles"})]
+    monkeypatch.setattr(progressive, "rank_metadata", rank)
+
+    class Gateway:
+        def chat(self, *, task, messages, **kwargs):
+            if task == "planning" and "Independently extract" in messages[0]["content"]:
+                payload = json.loads(messages[-1]["content"])
+                assert "full_authorized_table_names" not in payload
+                return response(_role_list_requirements())
+            if task == "planning":
+                payload = json.loads(messages[-1]["content"])
+                selections.append(payload)
+                if "full_authorized_table_names" in payload:
+                    assert len(payload["authorized_catalog"]) < len(payload["full_authorized_table_names"])
+                    return response({"tables": [], "needs_clarification": True,
+                                     "clarification": "Need broader schema"})
+                return response({"tables": ["roles"]})
+            if task == "sql":
+                return response(_role_list_candidate("SELECT role_code FROM roles"))
+            return response({"accepted": True, "reason": "Matches original request"})
+
+    def execute(sql):
+        executed.append(sql)
+        return SimpleNamespace(rows=[{"role_code": "guard"}], columns=["role_code"],
+                               truncated=False, row_count=1)
+    monkeypatch.setattr(engine, "execute_sql", execute)
+    settings = _fixed_contract_settings().model_copy(update={
+        "progressive_schema_selection_enabled": True, "progressive_schema_top_k": 2})
+    out = engine.TextToSQLEngine(settings=settings, gateway=Gateway()).ask(
+        "List role codes", role=Role.admin)
+    assert out.status == "ok", out.error
+    assert len(selections) == 2
+    assert set(selections[1]["authorized_catalog"]) == set(selections[0]["full_authorized_table_names"])
+    assert out.verification["progressive_schema_selection"] == "expanded_to_full"
+    assert executed == ["SELECT role_code FROM roles"]
