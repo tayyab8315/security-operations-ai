@@ -353,3 +353,48 @@ def test_shared_runtime_cooldown_expiry_and_disabled_duration(monkeypatch):
     shared.failed(key, 0)
     assert not shared.cooling(key)
     assert "fixture" not in repr(key)
+
+
+def test_http_attempt_budget_spans_retries_and_model_fallbacks(fake_http):
+    from app.llm.retry_policy import AttemptBudgetExceeded
+    fake_http.script = [FakeResponse(503), FakeResponse(503), FakeResponse(503), FakeResponse(200, OK_BODY)]
+    gateway = OpenRouterGateway(_settings(llm_http_attempt_limit=3,
+        openrouter_max_retries=1, openrouter_fallback_models="another-model"))
+    with pytest.raises(AttemptBudgetExceeded):
+        gateway.chat(task="routing", messages=[])
+    assert len(fake_http.calls) == 3
+
+
+def test_retry_after_long_delay_skips_retry_and_preserves_model_cooldown(fake_http, monkeypatch):
+    failure = FakeResponse(429)
+    failure.headers = httpx.Headers({"Retry-After": "120"})
+    fake_http.script = [failure, FakeResponse(200, OK_BODY), FakeResponse(200, OK_BODY)]
+    monkeypatch.setattr(gateway_module.time, "sleep", lambda _: pytest.fail("Long wait must be skipped"))
+    gateway = OpenRouterGateway(_settings(openrouter_max_retries=2,
+        llm_model_cooldown_seconds=1, llm_retry_max_wait_seconds=5))
+    assert gateway.chat(task="routing", messages=[])["usage"]["http_attempts"] == 2
+    assert gateway.chat(task="routing", messages=[])["provider"] == "gemini"
+    assert len(fake_http.calls) == 3
+
+
+def test_retry_after_short_delay_is_honored(fake_http, monkeypatch):
+    failure = FakeResponse(429)
+    failure.headers = httpx.Headers({"Retry-After": "3"})
+    fake_http.script = [failure, FakeResponse(200, OK_BODY)]
+    waits = []
+    monkeypatch.setattr(gateway_module.time, "sleep", waits.append)
+    result = OpenRouterGateway(_settings(openrouter_max_retries=1)).chat(task="routing", messages=[])
+    assert waits == [3.0]
+    assert result["usage"]["http_attempts"] == 2
+
+
+def test_retry_after_parser_and_delay_bounds():
+    from datetime import datetime, timezone
+    from app.llm.retry_policy import retry_after_seconds, retry_delay
+    now = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+    assert retry_after_seconds({"Retry-After": "Tue, 08 Dec 2026 12:00:10 GMT"}, now=now) == 10
+    assert retry_after_seconds({"Retry-After": "Tue, 08 Dec 2026 11:00:00 GMT"}, now=now) == 0
+    for invalid in ("-1", "NaN", "1.5", "nonsense", "9"*129):
+        assert retry_after_seconds({"Retry-After": invalid}) is None
+    assert retry_delay(0, 3, max_wait=5) == 3
+    assert retry_delay(0, 10, max_wait=5) is None
