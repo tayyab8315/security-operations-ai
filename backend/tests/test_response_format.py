@@ -145,3 +145,36 @@ def test_request_evidence_binding_blocks_mutation_and_stale_request():
         assert result["verification"]["evidence_integrity"] == "failed"
         assert result["data"] == []
         assert result["db_result"] == {}
+
+
+def test_document_evidence_identity_is_bound_to_current_request():
+    from app.workflows.intent_contract import seal
+    workflow = ChatWorkflow.__new__(ChatWorkflow)
+    state = {"request_id": "test-doc", "conversation_id": 1, "user_id": 7,
+             "role": "admin", "raw_question": "Explain the policy",
+             "resolved_question": "Explain the policy", "detected_language": "english",
+             "context_relation": "new", "is_follow_up": False, "route": "documents",
+             "data_intent": {}, "doc_result": {"status": "evidence", "chunks": [
+                 {"doc_id": 1, "title": "Policy", "page": 2, "text": "Policy evidence"}]}}
+    state["canonical_intent"] = seal(state)
+    state.update(workflow.node_verification(state))
+    workflow._llm_text = lambda **kwargs: pytest.fail("Changed citation identity reached generation")
+    changed = {**state, "doc_result": {"status": "evidence", "chunks": [
+        {"doc_id": 99, "title": "Policy", "page": 2, "text": "Policy evidence"}]}}
+    result = workflow.node_respond(changed)
+    assert result["verification"]["evidence_integrity"] == "failed"
+    assert result["citations"] == [] and result["doc_result"] == {}
+
+
+def test_hybrid_fallback_does_not_convert_database_text_to_document_citations():
+    workflow = ChatWorkflow.__new__(ChatWorkflow)
+    workflow._llm_text = lambda **kwargs: ""
+    state = {"route": "hybrid", "detected_language": "english",
+             "resolved_question": "List records and policy",
+             "db_result": {"status": "ok", "verification": {"verified": True},
+                           "summary": "Record label [1].", "rows": [{"label": "[1]"}]},
+             "doc_result": {"status": "evidence", "chunks": [
+                 {"doc_id": 5, "title": "Policy", "text": "Policy evidence"}]}}
+    result = workflow.node_respond(state)
+    assert result["verification"]["deterministic_fallback"]
+    assert result["citations"] == []
