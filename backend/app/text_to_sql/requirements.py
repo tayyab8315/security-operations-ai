@@ -17,7 +17,7 @@ from sqlglot import exp, parse_one
 from sqlglot.optimizer.qualify import qualify
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
-from app.semantic_layer.metrics import METRICS, MetricId, confirmed_metric
+from app.semantic_layer.metrics import get_metrics, MetricId, confirmed_metric
 from app.company.entity_rules import check_rule_catalog, get_entity_rules, legacy_entity, rule_payload, foreign_keys_to
 from app.text_to_sql.correctness import conjuncts
 from app.text_to_sql.physical_requirements import PhysicalAggregate, PhysicalGrouping, PhysicalPredicate, PhysicalExistence, check_physical_catalog, physical_errors
@@ -141,7 +141,7 @@ def requirement_messages(question, *, original_question, previous_questions, pre
                 "previous_user_questions": previous_questions,
                 "previous_clarification": previous_clarification,
                 "conversation_context": conversation_context or {},
-                "confirmed_metrics": METRICS,
+                "confirmed_metrics": get_metrics(),
                 "approved_entities": rule_payload(entity_rules),
                 "authorized_catalog": compact_catalog(authorized_catalog or {}),
                 "business_definitions": definitions or [],
